@@ -2,7 +2,7 @@ services:
   - type: web
     name: racun-ai
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /api/invoices
     envVars:
       - key: ANTHROPIC_API_KEY
@@ -15,4 +15,4 @@ services:
         fromDatabase: { name: racun-db, property: connectionString }
 databases:
   - name: racun-db
-    plan: basic-256mb
+    plan: free

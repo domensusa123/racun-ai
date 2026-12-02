@@ -11,6 +11,14 @@ services:
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY}"
       JWT_SECRET: "${JWT_SECRET}"
       INVITE_CODE: "${INVITE_CODE}"
+      ADMIN_EMAIL: "${ADMIN_EMAIL:-}"
+      MINIMAX_CLIENT_ID: "${MINIMAX_CLIENT_ID:-}"
+      MINIMAX_CLIENT_SECRET: "${MINIMAX_CLIENT_SECRET:-}"
+      MINIMAX_USERNAME: "${MINIMAX_USERNAME:-}"
+      MINIMAX_PASSWORD: "${MINIMAX_PASSWORD:-}"
+      MINIMAX_ORG_ID: "${MINIMAX_ORG_ID:-}"
+      MINIMAX_OWN_TAX_NUMBER: "${MINIMAX_OWN_TAX_NUMBER:-}"
+      CLAUDE_MODEL: "${CLAUDE_MODEL:-claude-sonnet-5-5}"
       DATABASE_URL: "postgresql+psycopg2://app:${POSTGRES_PASSWORD}@db/app"
     depends_on: [db]
     restart: unless-stopped

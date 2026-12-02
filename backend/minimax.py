@@ -4,6 +4,7 @@ POST receivedinvoices, POST receivedinvoices/{id}/attachments. Pravih klicev v M
 import base64, os, re, threading, time
 from datetime import date
 import httpx
+from validation import tax_number, dec
 
 BASE = os.environ.get("MINIMAX_API_URL", "https://moj.minimax.si/si/api").rstrip("/")
 TOKEN_URL = os.environ.get("MINIMAX_TOKEN_URL", "https://moj.minimax.si/si/aut/oauth20/token")
@@ -62,7 +63,8 @@ def iso(d):
 
 
 class Client:
-    def __init__(self, log=None):
+    def __init__(self, log=None, org_id=None):
+        self.org_id = str(org_id or "")
         self.log = log or (lambda **k: None)
 
     def request(self, method, path, json=None, params=None, redact=False):
@@ -70,15 +72,14 @@ class Client:
         for attempt in range(2):
             h = {"Authorization": "Bearer " + token(force=attempt == 1)}
             r = httpx.request(method, url, json=json, params=params, headers=h, timeout=60)
-            if r.status_code == 429 and attempt == 0:
+            if method == "GET" and r.status_code == 429 and attempt == 0:
                 time.sleep(min(int(r.headers.get("Retry-After", "2") or 2), 5)); continue
-            if r.status_code == 401 and attempt == 0:
+            if method == "GET" and r.status_code == 401 and attempt == 0:
                 continue
             break
-        self.log(method=method, url=url + (("?" + "&".join(f"{k}={v}" for k, v in params.items())) if params else ""),
-                 status_code=r.status_code, request="(priponka)" if redact else str(json)[:1500], response=r.text[:1500])
+        self.log(method=method, url=re.sub(r"\([^)]*\)","(redacted)",url), status_code=r.status_code, request="[redacted]", response="[redacted]")
         if r.status_code >= 400:
-            raise MinimaxError(f"Minimax {r.status_code}: {r.text[:300]}")
+            raise MinimaxError(f"Minimax HTTP {r.status_code}.")
         return r
 
     # --- stanje povezave
@@ -96,17 +97,17 @@ class Client:
 
     # --- stranke
     def search_customers(self, text):
-        r = self.request("GET", f"orgs/{org()}/customers", params={"SearchString": text, "CurrentPage": 1, "PageSize": 20})
+        r = self.request("GET", f"orgs/{self.org_id}/customers", params={"SearchString": text, "CurrentPage": 1, "PageSize": 20})
         return (r.json() or {}).get("Rows", [])
 
     def find_customer(self, tax=None, reg=None, name=None, postal=None):
         """Vrstni red: davčna, matična, naziv, naslov. Samodejno uporabi le zanesljiv zadetek (davčna ali naziv + pošta)."""
-        t = _digits8(tax)
+        t = tax_number(tax)
         cands = []
         if t:
             rows = self.search_customers(t)
             for c in rows:
-                if _digits8(c.get("TaxNumber")) == t:
+                if tax_number(c.get("TaxNumber")) == t:
                     return {"match": "tax", "customer": c, "kandidati": []}
             cands += rows
         if reg:
@@ -115,7 +116,7 @@ class Client:
             rows = self.search_customers(_norm(name) or name)
             cands += rows
             for c in rows:
-                if _norm(c.get("Name")) == _norm(name) and postal and str(c.get("PostalCode") or "") == str(postal):
+                if not t and _norm(c.get("Name")) == _norm(name) and postal and str(c.get("PostalCode") or "") == str(postal):
                     return {"match": "name_address", "customer": c, "kandidati": []}
         seen, out = set(), []
         for c in cands:
@@ -124,7 +125,7 @@ class Client:
         return {"match": None, "customer": None, "kandidati": out[:5]}
 
     def create_customer_by_tax(self, tax):
-        r = self.request("POST", f"orgs/{org()}/customers/addbytaxnumber({_digits8(tax)})")
+        r = self.request("POST", f"orgs/{self.org_id}/customers/addbytaxnumber({_digits8(tax)})")
         m = re.search(r"/(\d+)(?:\?.*)?$", r.headers.get("Location", ""))
         if m:
             return int(m.group(1))
@@ -135,38 +136,39 @@ class Client:
 
     # --- šifranti
     def currency_id(self, code="EUR"):
-        if code in _cur:
-            return _cur[code]
-        j = self.request("GET", f"orgs/{org()}/currencies/code({code})").json()
+        key=(self.org_id,code)
+        if key in _cur:
+            return _cur[key]
+        j = self.request("GET", f"orgs/{self.org_id}/currencies/code({code})").json()
         cid = j.get("CurrencyId") or j.get("ID")
         if not cid:
             raise MinimaxError(f"Valuta {code} v Minimaxu ni bila najdena.")
-        _cur[code] = cid
+        _cur[key] = cid
         return cid
 
     # --- računi
     def find_duplicate(self, customer_id, docref):
         """True/False, None če preverjanja ni bilo mogoče (struktura odgovora ni potrjena)."""
         try:
-            rows = (self.request("GET", f"orgs/{org()}/receivedinvoices",
-                                 params={"SearchString": docref, "CurrentPage": 1, "PageSize": 20}).json() or {}).get("Rows", [])
-        except MinimaxError:
-            return None
-        for x in rows:
-            blob = str(x)
-            if str(docref) in blob and str(customer_id) in blob:
-                return True
-        return False
+            j=self.request("GET",f"orgs/{self.org_id}/receivedinvoices",params={"CustomerID":customer_id,"DocumentReference":docref,"CurrentPage":1,"PageSize":20}).json()
+            if not isinstance(j,dict) or not isinstance(j.get("Rows"),list): return None
+            rows=j["Rows"]
+            for x in rows:
+                c=x.get("Customer") or {}
+                if str(c.get("ID"))==str(customer_id) and str(x.get("DocumentReference") or "").strip().casefold()==str(docref).strip().casefold(): return True
+            if rows and (any(not isinstance(x.get("Customer"),dict) or "DocumentReference" not in x for x in rows) or int(j.get("TotalRows",len(rows)))>len(rows)): return None
+            return False
+        except (MinimaxError, httpx.HTTPError, ValueError, TypeError): return None
 
     def create_received_invoice(self, payload):
-        r = self.request("POST", f"orgs/{org()}/receivedinvoices", json=payload)
+        r = self.request("POST", f"orgs/{self.org_id}/receivedinvoices", json=payload)
         m = re.search(r"/(\d+)(?:\?.*)?$", r.headers.get("Location", ""))
         if not m:
             raise MinimaxError("Račun je bil ustvarjen, ID pa ni bil vrnjen. Preveri v Minimaxu.")
         return int(m.group(1))
 
     def add_attachment(self, invoice_id, data: bytes, filename, mime):
-        self.request("POST", f"orgs/{org()}/receivedinvoices/{invoice_id}/attachments", redact=True,
+        self.request("POST", f"orgs/{self.org_id}/receivedinvoices/{invoice_id}/attachments", redact=True,
                      json={"AttachmentData": base64.b64encode(data).decode(), "AttachmentFileName": filename,
                            "AttachmentMimeType": mime})
 
@@ -174,11 +176,11 @@ class Client:
 def to_payload(d: dict, customer_id: int, currency_id: int) -> dict:
     """Glava prejetega računa. API model nima vrstic in kontov: te dopolni računovodja v Minimaxu (račun je osnutek)."""
     dob = d.get("dobavitelj") or {}
-    gross = d.get("skupaj_bruto")
-    p = {"Customer": {"ID": customer_id}, "Currency": {"ID": currency_id}, "Status": "O",
+    gross = float(dec(d.get("skupaj_bruto")))
+    p = {"Customer": {"ID": customer_id}, "Currency": {"ID": currency_id}, 
          "DocumentReference": str(d.get("stevilka_racuna") or ""),
-         "DateIssued": iso(d.get("datum_racuna")), "DateTransaction": iso(d.get("datum_storitve") or d.get("datum_racuna")),
-         "DateDue": iso(d.get("datum_zapadlosti")), "DateReceived": f"{date.today().isoformat()}T00:00:00",
+         "DateIssued": iso(d.get("datum_racuna")), "DateTransaction": iso(d.get("datum_storitve") or d.get("datum_dobave")),
+         "DateDue": iso(d.get("datum_zapadlosti")), "DateReceived": iso(d.get("datum_prejema")),
          "InvoiceAmount": gross, "InvoiceAmountDomesticCurrency": gross if (d.get("valuta") or "EUR") == "EUR" else None,
          "Notes": f"Uvoz iz aplikacije Račun AI. Dobavitelj: {dob.get('naziv') or ''}"[:250]}
     m = re.match(r"^(SI|RF)\s?(\d{2})\s?(.+)$", str(d.get("sklic") or "").strip(), re.I)

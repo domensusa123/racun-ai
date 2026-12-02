@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite*
+*.dump
+*.sql.gz
+__pycache__/
+*.pyc
+node_modules/
+dist/

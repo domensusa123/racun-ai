@@ -1,25 +1,28 @@
-# Račun AI
+# Račun AI — razvojna nadgradnja 2.0
 
-Račun (PDF/foto) → Claude → pregled/popravek/potrditev → ZIP (original + XML za Minimax).
-Več uporabnikov (prijava z e-naslovom), PostgreSQL, API ključ samo na strežniku.
+Nadgradnja obstoječega FastAPI/React projekta za en računovodski servis, več zaposlenih in več poslovnih strank. **To je testna izdaja, ne potrjena produkcijska izdaja.**
 
-## Zagon (lokalno ali na strežniku z Dockerjem)
-1. `cp .env.example .env` in vpiši ANTHROPIC_API_KEY, JWT_SECRET (dolg naključen niz), POSTGRES_PASSWORD.
-2. `docker compose up -d --build` → aplikacija je na http://localhost:8000
-3. Javno: postavi na VPS (Hetzner, DigitalOcean) ali Render/Fly.io in daj pred aplikacijo HTTPS (Caddy ali ponudnikov proxy).
+## Varna nadgradnja obstoječega Docker strežnika
 
-## Varnost (kaj je že vgrajeno)
-Ključ je le v okolju strežnika; gesla z scrypt; JWT 12 ur; preverjanje vrste datoteke (magic bytes), največ 10 MB in 10 datotek;
-dnevna omejitev obdelav na uporabnika (MAX_PER_DAY); vsak uporabnik vidi samo svoje račune; Docker brez root uporabnika.
-Pred javno objavo dodaj: HTTPS, omejitev hitrosti prijav (npr. na proxyju), varnostne kopije baze, pogoje uporabe/GDPR.
+1. Na GitHubu ustvari novo vejo `racun-ai-v2-test`. V njo prenesi vse datoteke iz ZIP (vključno s skritimi datotekami), ne nalagaj `.env`.
+2. Pred spremembo produkcije naredi varnostno kopijo in preveri obnovo na ločenem testnem strežniku. Na obstoječem strežniku v trenutni projektni mapi za PostgreSQL izvedeš `umask 077; docker compose exec -T db pg_dump -U app -d app -Fc > racun-ai-before-v2.dump`. Kopijo shrani izven GitHuba in varno izven strežnika. Preveri, da je datoteka neprazna in jo obnovi v ločeno testno bazo. Ne uporabljaj `docker compose down -v`.
+3. V ločenem klonu testne veje uporabi ločen Docker Compose project (`docker compose -p racun-ai-test ...`), druga vrata (v testni kopiji compose spremeni `8000:8000` v `8001:8000`), ločeno bazo in testno Minimax organizacijo. Ne priklapljaj produkcijskega volumna. Po potrebi obnovi anonimizirano kopijo v testno bazo. `pg_restore` izvajaj samo proti preverjeni ločeni testni bazi.
+4. Obdrži obstoječi `JWT_SECRET`, `POSTGRES_PASSWORD`, `ANTHROPIC_API_KEY` na dejanskem strežniku. V `.env` dodaj `ADMIN_EMAIL` z e-naslovom zaupanja vrednega obstoječega računa. Ta račun dobi polne pravice nad servisom. Pred zagonom preveri naslov. Če račun še ne obstaja, nastavi močno naključno `INVITE_CODE`, registriraj administratorja in nato odstrani kodo ter ponovno ustvari app container. Koda je potrebna za registracijo; administrator lahko zaposlene ustvari neposredno. Ne omogočaj javne registracije.
+5. Nastavi Minimax spremenljivke iz `.env.example` samo na strežniku. Model Claude je ohranjen iz izvorne aplikacije, po potrebi nastavi svoj veljaven model.
+6. Testni zagon: `docker compose -p racun-ai-test up -d --build` in `docker compose -p racun-ai-test logs --tail=100 app`. Migracija se izvede ob zagonu; dodaja tabele in stolpce, ne briše računov.
+7. Prijavi se kot administrator. V zavihku Stranke dodaj podjetja in njihove pravilne davčne številke ter Minimax ID-je. V Zaposleni nastavi vloge in dodelitve. Stare račune lahko administrator dodeli stranki, če niso že preneseni ali zaklenjeni. Najprej izberi stranko, nato naloži račun. Preveri podatke in opozorila; potrdi samo po ročnem pregledu.
+8. Preizkusi najmanj dostop dveh različnih zaposlenih, OCR na različnih testnih računih, izvoz in Minimax v testni organizaciji. Šele po uspešni obnovi kopije, preverjenem Docker buildu, varnostnem pregledu in uporabniških testih združi vejo v produkcijo. Na produkciji po sveži kopiji `git pull` in `docker compose up -d --build` (isti Compose project in isti volumen). Za rollback ohrani staro vejo in kopijo baze; ne obnavljaj čez nove podatke brez načrta.
 
-## Še odprto
-- XML shema: `build_xml` v backend/main.py ima začasna imena elementov. Uskladi z miniMAXUvozKnjigovodstvo.xsd.
-- Aplikacija še ni bila zagnana ali testirana na pravih računih.
+## Minimax
 
-## Javna objava (za druge uporabnike), Render.com
-1. Naloži mapo na GitHub (zasebni repozitorij). `.env` NE nalagaj.
-2. Na render.com: New → Blueprint → izberi repozitorij (prebere `render.yaml`).
-3. Vpiši `ANTHROPIC_API_KEY` in `INVITE_CODE` (kodo daš samo uporabnikom, ki jim zaupaš; brez nje bi se lahko registriral kdorkoli in porabljal tvoj kredit).
-4. Po zagonu dobiš javno HTTPS povezavo. Cene in načrte preveri na render.com (strežnik in baza sta plačljiva).
-5. Alternativa: VPS (npr. Hetzner) z `docker compose` in Caddy za HTTPS.
+Prenos je omejen na **osnutek prejetega računa** (glava in priloga), ne končno knjiženje. Uradni model ReceivedInvoice ima Status samo za branje, modul ne objavlja metode potrditve. Vrstice DDV in konte je treba dopolniti v Minimaxu. Izdani računi ostajajo pri obstoječem izvozu XML, ki ni validiran proti XSD. Določitev prejeti/izdani zahteva ujemanje davčne številke izbrane stranke; brez tega je prenos blokiran. Za staro enostransko konfiguracijo nastavi `MINIMAX_OWN_TAX_NUMBER` in `MINIMAX_ORG_ID`. Poverilnice so skupne za organizacije, za katere ima API uporabnik dostop. Podvojenost se preveri z dokumentirano kombinacijo CustomerID + DocumentReference. Če izid POST ni potrjen, je prenos zaklenjen; administrator mora preveriti Minimax, nato razvijalec nadzorovano razreši zapis. Samodejnega ponavljanja POST ni.
+
+Uradni viri: https://moj.minimax.si/SI/API/Home/ModuleDetails/ReceivedInvoice ; https://moj.minimax.si/SI/API/Help/Api/GET-api-orgs-organisationId-receivedinvoices ; https://moj.minimax.si/SI/API/Home/ClassDetails/SAOP_API_Models_ReceivedInvoice_ReceivedInvoice?actionId=POST-api-orgs-organisationId-receivedinvoices&moduleId=ReceivedInvoice
+
+## Testi
+
+`cd backend && python -m unittest discover -s tests -v` (namesti requirements.txt v virtualno okolje). Testi uporabljajo začasno SQLite bazo in simulirana Claude/Minimax klica. Frontend: `cd frontend && npm install && npm run build` in `npx tsc --noEmit`.
+
+## Varnost pred produkcijo
+
+HTTPS reverse proxy z omejitvijo nalaganja, rate limiting, preverjanje zlonamernih datotek, politika hrambe, varnostne kopije z rednimi testi obnovitve, pogodbe z obdelovalci podatkov in varnostni pregled so nujni. Omejitev prijav v aplikaciji je lokalna posameznemu procesu, JWT ostaja v localStorage. Glej POROCILO.md za odprte omejitve.

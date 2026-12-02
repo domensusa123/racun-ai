@@ -304,7 +304,7 @@ def delete(iid: int, u=Depends(me), s=Depends(db)):
     return {"ok": True}
 
 
-def _client(s, u, ctx):
+def _minimax_minimax_client(s, u, ctx):
     def log(**k):
         s.add(ApiLog(user_id=u.id, push_id=ctx.get("push"), **k))
     return minimax.Client(log=log)
@@ -336,7 +336,7 @@ def mm_status(u=Depends(me), s=Depends(db)):
     if not minimax.has_credentials():
         return {"nastavljeno": False, "povezano": False, "sporocilo": "Poverilnice za Minimax še niso vnesene na strežniku."}
     try:
-        st = _client(s, u, {}).status(); s.commit()
+        st = _minimax_client(s, u, {}).status(); s.commit()
         msg = None if minimax.configured() else "Povezava deluje. Na strežniku vpiši še MINIMAX_ORG_ID (izberi s seznama spodaj)."
         return {"nastavljeno": minimax.configured(), "povezano": True, "sporocilo": msg, **st}
     except Exception as e:
@@ -377,7 +377,7 @@ def mm_preview(iid: int, u=Depends(me), s=Depends(db)):
         r["podvojen"] = f"Račun z isto številko in dobaviteljem je že knjižen (račun št. {other})."
     ctx = {}
     try:
-        c = _client(s, u, ctx)
+        c = _minimax_client(s, u, ctx)
         m = _find_partner(c, d)
         r["stranka"] = m
         if m["customer"] and not r["podvojen"]:
@@ -414,7 +414,7 @@ def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
     if other:
         return {"ok": False, "koda": "podvojen", "sporocilo": f"Račun z isto številko in dobaviteljem je že knjižen (račun št. {other})."}
     ctx = {}
-    c = _client(s, u, ctx)
+    c = _minimax_client(s, u, ctx)
     push = None
     try:
         cust = b.customer_id

@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from validation import validate, dec, tax_number, normalize, davcna_ok
 from sqlalchemy import inspect, text, or_, Boolean, UniqueConstraint, JSON, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, create_engine, func
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker, defer
 
 SECRET = os.environ["JWT_SECRET"]            # obvezno; brez tega se strežnik ne zažene
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
@@ -35,6 +35,9 @@ class User(Base):
     role = Column(String, default="racunovodja")
     active = Column(Boolean, default=True)
     session_version = Column(Integer, default=0)
+    shared_access = Column(Boolean, nullable=False, default=False)
+    last_login = Column(DateTime, nullable=True)
+    last_seen = Column(DateTime, nullable=True)
 
 
 class Invoice(Base):
@@ -110,7 +113,7 @@ class Audit(Base):
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
     Base.metadata.create_all(engine)
-    additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL"},
+    additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
                  "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
@@ -197,6 +200,7 @@ def register(c: Cred, request: Request, s=Depends(db)):
     if s.query(User).filter_by(email=e).first():
         raise HTTPException(400, "E-naslov je že registriran.")
     u = User(email=e, pw=hpw(c.password), role="admin" if e == os.getenv("ADMIN_EMAIL", "").strip().lower() else "zaposleni")
+    u.last_login = u.last_seen = datetime.utcnow()
     s.add(u); s.commit()
     return token(u)
 
@@ -207,7 +211,18 @@ def login(c: Cred, request: Request, s=Depends(db)):
     u = s.query(User).filter_by(email=c.email.strip().lower()).first()
     if not u or not u.active or not vpw(c.password, u.pw):
         raise HTTPException(401, "Napačen e-naslov ali geslo.")
+    u.last_login = u.last_seen = datetime.utcnow()
+    s.commit()
     return token(u)
+
+
+@app.post("/api/me/presence")
+def presence(u=Depends(me), s=Depends(db)):
+    now = datetime.utcnow()
+    if u.last_seen is None or now - u.last_seen >= timedelta(seconds=45):
+        u.last_seen = now
+        s.commit()
+    return {"ok": True}
 
 
 # ---------- AI ekstrakcija ----------
@@ -270,15 +285,19 @@ def allowed_ids(s, u):
     return [r.client_id for r in s.query(Assignment).filter_by(user_id=u.id)]
 
 
+def shared(u):
+    return u.role == "admin" or bool(u.shared_access)
+
+
 def visible(s,u):
     q = s.query(Invoice)
-    if u.role == "admin": return q
+    if shared(u): return q
     return q.filter(or_(Invoice.client_id.in_(allowed_ids(s,u)), (Invoice.client_id == None) & (Invoice.user_id == u.id)))
 
 
 def can_client(s,u,cid):
     c = s.get(ClientCompany,cid)
-    if not c or (u.role != "admin" and cid not in allowed_ids(s,u)): raise HTTPException(404,"Poslovna stranka ne obstaja.")
+    if not c or (not shared(u) and cid not in allowed_ids(s,u)): raise HTTPException(404,"Poslovna stranka ne obstaja.")
     return c
 
 
@@ -319,6 +338,10 @@ def write_lock(s):
     if engine.dialect.name == "postgresql": s.execute(text("SELECT pg_advisory_xact_lock(910583)"))
 
 
+def check_revision(i,revision):
+    if revision is not None and revision!=i.revision: raise HTTPException(409,"Račun je medtem spremenil drug uporabnik. Osveži podatke.")
+
+
 def editable(s,i):
     if i.status in ("arhiviran","obdelava") or s.query(Push).filter(Push.invoice_id==i.id,Push.status.in_(["ok","pending","unknown"])).first(): raise HTTPException(409,"Račun je zaklenjen.")
 
@@ -327,7 +350,7 @@ def editable(s,i):
 def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(None), u=Depends(me), s=Depends(db)):
     require(u,"racunovodja","zaposleni")
     if client_id is not None: can_client(s,u,client_id)
-    if client_id is None and u.role == "zaposleni": raise HTTPException(400,"Najprej izberi dodeljeno poslovno stranko.")
+    if client_id is None and u.role == "zaposleni" and not shared(u): raise HTTPException(400,"Najprej izberi dodeljeno poslovno stranko.")
     if len(files) > MAX_FILES: raise HTTPException(400, f"Največ {MAX_FILES} datotek naenkrat.")
     start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     today = s.query(func.count(Invoice.id)).filter(Invoice.user_id == u.id, Invoice.created >= start).scalar()
@@ -337,7 +360,7 @@ def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(Non
         b = f.file.read(MAX_BYTES + 1)
         mime = sniff(b)
         sha = hashlib.sha256(b).hexdigest()
-        prev = s.query(DocHash).join(Invoice, Invoice.id==DocHash.invoice_id).filter(DocHash.sha==sha, Invoice.client_id==client_id).filter(or_(Invoice.client_id!=None,Invoice.user_id==u.id)).first()
+        prev = s.query(DocHash).join(Invoice, Invoice.id==DocHash.invoice_id).filter(DocHash.sha==sha, Invoice.client_id==client_id).filter(Invoice.id.in_(visible(s,u).with_entities(Invoice.id))).first()
         if prev and s.get(Invoice, prev.invoice_id):
             res.append({"filename": f.filename, "error": f"Ta dokument je že obdelan (račun št. {prev.invoice_id})."}); continue
         if len(b) > MAX_BYTES or not mime:
@@ -354,7 +377,7 @@ def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(Non
 
 @app.get("/api/invoices")
 def list_(u=Depends(me), s=Depends(db)):
-    return [out(i,s) for i in visible(s,u).order_by(Invoice.id.desc()).all()]
+    return [out(i,s) for i in visible(s,u).options(defer(Invoice.file)).order_by(Invoice.id.desc()).all()]
 
 
 class Upd(BaseModel):
@@ -381,27 +404,28 @@ def update(iid: int, b: Upd, u=Depends(me), s=Depends(db)):
 
 
 @app.delete("/api/invoices/{iid}")
-def delete(iid:int,u=Depends(me),s=Depends(db)):
-    require(u,"racunovodja"); write_lock(s); i=own(s,u,iid)
+def delete(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
+    require(u,"racunovodja"); write_lock(s); i=own(s,u,iid); check_revision(i,revision)
     if i.status=="obdelava": raise HTTPException(409,"Račun je v obdelavi.")
     if s.query(Push).filter(Push.invoice_id==iid,Push.status.in_(["pending","unknown"])).first(): raise HTTPException(409,"Najprej razreši prenos.")
     i.status="arhiviran"; i.revision+=1; audit(s,u,"arhiviran",i); s.commit(); return {"ok":True}
 
 
 @app.post("/api/invoices/{iid}/restore")
-def restore(iid:int,u=Depends(me),s=Depends(db)):
-    require(u,"racunovodja"); write_lock(s); i=own(s,u,iid)
+def restore(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
+    require(u,"racunovodja"); write_lock(s); i=own(s,u,iid); check_revision(i,revision)
     if i.status!="arhiviran": raise HTTPException(409,"Račun ni arhiviran.")
     i.status="pregled"; i.revision+=1; audit(s,u,"obnovljen",i); s.commit(); return out(i,s)
 
 
 class AssignInvoice(BaseModel):
     client_id:int
+    revision:int|None=None
 
 
 @app.post("/api/invoices/{iid}/assign")
 def assign_invoice(iid:int,b:AssignInvoice,u=Depends(me),s=Depends(db)):
-    require(u); write_lock(s); i=own(s,u,iid); editable(s,i); can_client(s,u,b.client_id)
+    require(u); write_lock(s); i=own(s,u,iid); check_revision(i,b.revision); editable(s,i); can_client(s,u,b.client_id)
     if i.client_id is not None: raise HTTPException(409,"Račun že ima poslovno stranko.")
     i.client_id=b.client_id; i.status="pregled"; i.revision+=1; audit(s,u,"stranka_dodeljena",i); s.commit(); return out(i,s)
 
@@ -412,8 +436,8 @@ def document(iid:int,u=Depends(me),s=Depends(db)):
 
 
 @app.post("/api/invoices/{iid}/retry")
-def retry(iid:int,u=Depends(me),s=Depends(db)):
-    require(u,"racunovodja","zaposleni"); i=own(s,u,iid)
+def retry(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
+    require(u,"racunovodja","zaposleni"); write_lock(s); i=own(s,u,iid); check_revision(i,revision)
     if i.status not in ("ocr_napaka","pregled"): raise HTTPException(409,"Ponovni OCR ni dovoljen.")
     editable(s,i)
     if s.query(Invoice).filter_by(id=i.id,revision=i.revision).update({Invoice.status:"obdelava",Invoice.revision:i.revision+1},synchronize_session=False)!=1: raise HTTPException(409,"Račun se je spremenil.")
@@ -441,7 +465,7 @@ def _local_dup(s, u, i):
     k = _key(i.data or {})
     if not all(k):
         return None
-    for p in s.query(Push).filter(Push.status.in_(["ok","pending","unknown"])).join(Invoice,Invoice.id==Push.invoice_id).filter(Invoice.client_id==i.client_id).filter(or_(Invoice.client_id!=None,Invoice.user_id==u.id)).all():
+    for p in s.query(Push).filter(Push.status.in_(["ok","pending","unknown"])).join(Invoice,Invoice.id==Push.invoice_id).filter(Invoice.client_id==i.client_id).all():
         j = s.get(Invoice, p.invoice_id)
         if j and j.id != i.id and _key(j.data or {}) == k:
             return j.id
@@ -469,8 +493,10 @@ def mm_status(u=Depends(me), s=Depends(db)):
 
 @app.get("/api/minimax/stats")
 def mm_stats(u=Depends(me), s=Depends(db)):
-    invs = visible(s,u).all()
-    o = [out(i, s) for i in invs]
+    return minimax_stats_rows([out(i,s) for i in visible(s,u).options(defer(Invoice.file)).all()])
+
+
+def minimax_stats_rows(o):
     n = lambda f: sum(1 for x in o if f(x))
     return {"prepoznani": len(o), "prejeti": n(lambda x: x["vrsta"] == "prejeti"), "izdani": n(lambda x: x["vrsta"] == "izdani"),
             "knjizeni": n(lambda x: x["stanje"] == "Osnutek v Minimaxu"), "cakajo": n(lambda x: x["stanje"] in ("Čaka na pregled", "Pripravljen za prenos")),
@@ -480,7 +506,7 @@ def mm_stats(u=Depends(me), s=Depends(db)):
 @app.get("/api/minimax/history")
 def mm_history(u=Depends(me), s=Depends(db)):
     rows = s.query(Push).filter(Push.invoice_id.in_(visible(s,u).with_entities(Invoice.id))).order_by(Push.id.desc()).limit(200).all()
-    names = {i.id: i.filename for i in s.query(Invoice).filter(Invoice.id.in_([r.invoice_id for r in rows] or [0]))}
+    names = {i.id: i.filename for i in s.query(Invoice.id, Invoice.filename).filter(Invoice.id.in_([r.invoice_id for r in rows] or [0]))}
     return [{"id": r.id, "racun": names.get(r.invoice_id, "(izbrisan)"), "invoice_id": r.invoice_id, "status": r.status,
              "minimax_id": r.minimax_id, "napaka": r.error, "cas": r.created.isoformat()} for r in rows]
 
@@ -497,7 +523,7 @@ def mm_preview(iid: int, u=Depends(me), s=Depends(db)):
         r["opozorila"].append("Ne morem določiti, ali je račun prejeti ali izdani (preveri podatke o kupcu)."); return r
     other = _local_dup(s, u, i)
     if other:
-        r["podvojen"] = f"Račun z isto številko in dobaviteljem je že prenesen ali rezerviran (račun št. {other})."
+        r["podvojen"] = "Račun z isto številko in dobaviteljem je že prenesen ali rezerviran."
     ctx = {}
     try:
         c = _minimax_client(s, u, ctx, company)
@@ -520,11 +546,12 @@ def mm_preview(iid: int, u=Depends(me), s=Depends(db)):
 class PushIn(BaseModel):
     customer_id: int | None = None
     create_partner: bool = False
+    revision:int|None=None
 
 
 @app.post("/api/invoices/{iid}/minimax")
 def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
-    require(u,"racunovodja"); i = own(s, u, iid); d = i.data or {}; company=company_for(s,i)
+    require(u,"racunovodja"); i = own(s, u, iid); check_revision(i,b.revision); d = i.data or {}; company=company_for(s,i)
     if not mm_ready(company):
         raise HTTPException(400, "Povezava z Minimaxom še ni nastavljena na strežniku.")
     if i.status != "potrjen":
@@ -537,7 +564,7 @@ def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
         raise HTTPException(409, "Račun je že prenesen ali čaka na preverjanje izida.")
     other = _local_dup(s, u, i)
     if other:
-        return {"ok": False, "koda": "podvojen", "sporocilo": f"Račun z isto številko in dobaviteljem je že prenesen ali rezerviran (račun št. {other})."}
+        return {"ok": False, "koda": "podvojen", "sporocilo": "Račun z isto številko in dobaviteljem je že prenesen ali rezerviran."}
     ctx = {}
     c = _minimax_client(s, u, ctx, company)
     push = None
@@ -565,7 +592,7 @@ def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
         # Serialise transfer reservation across workers on PostgreSQL; commit before the external write.
         write_lock(s)
         s.refresh(i)
-        if i.status!="potrjen" or i.data!=d or s.query(Push).filter(Push.invoice_id==i.id,Push.status.in_(["ok","pending","unknown"])).first() or _local_dup(s,u,i): raise minimax.MinimaxError("Račun je spremenjen ali je prenos že rezerviran.")
+        if (b.revision is not None and i.revision!=b.revision) or i.status!="potrjen" or i.data!=d or s.query(Push).filter(Push.invoice_id==i.id,Push.status.in_(["ok","pending","unknown"])).first() or _local_dup(s,u,i): raise minimax.MinimaxError("Račun je spremenjen ali je prenos že rezerviran.")
         push=Push(invoice_id=i.id,user_id=u.id,status="pending",kind="prejeti",customer_id=str(cust))
         s.add(push); i.revision+=1; s.flush(); ctx["push"]=push.id; audit(s,u,"prenos_zacet",i); s.commit()
         mid = c.create_received_invoice(minimax.to_payload(d, cust, cur))
@@ -599,7 +626,7 @@ def export(iid: int, u=Depends(me), s=Depends(db)):
 
 @app.get("/api/me")
 def profile(u=Depends(me)):
-    return {"id":u.id,"email":u.email,"role":u.role,"display_name":u.display_name}
+    return {"id":u.id,"email":u.email,"role":u.role,"display_name":u.display_name,"shared_access":shared(u)}
 
 
 class CompanyIn(BaseModel):
@@ -618,7 +645,7 @@ def company_out(c):
 @app.get("/api/clients")
 def clients(u=Depends(me),s=Depends(db)):
     q=s.query(ClientCompany)
-    if u.role!="admin": q=q.filter(ClientCompany.id.in_(allowed_ids(s,u)))
+    if not shared(u): q=q.filter(ClientCompany.id.in_(allowed_ids(s,u)))
     return [company_out(c) for c in q.order_by(ClientCompany.name)]
 
 
@@ -651,12 +678,13 @@ class EmployeeIn(BaseModel):
     role:str="zaposleni"
     active:bool=True
     clients:list[int]=Field(default_factory=list)
+    shared_access:bool|None=None
 
 
 @app.get("/api/employees")
 def employees(u=Depends(me),s=Depends(db)):
     require(u)
-    return [{"id":x.id,"email":x.email,"display_name":x.display_name,"role":x.role,"active":x.active,"clients":allowed_ids(s,x)} for x in s.query(User).order_by(User.email)]
+    return [{"id":x.id,"email":x.email,"display_name":x.display_name,"role":x.role,"active":x.active,"shared_access":shared(x),"last_login":x.last_login.isoformat()+"Z" if x.last_login else None,"last_seen":x.last_seen.isoformat()+"Z" if x.last_seen else None,"recently_active":bool(x.active and x.last_seen and datetime.utcnow()-x.last_seen < timedelta(minutes=2)),"clients":allowed_ids(s,x)} for x in s.query(User).order_by(User.email)]
 
 
 def save_employee(b,s,u,target=None):
@@ -669,6 +697,9 @@ def save_employee(b,s,u,target=None):
     for cid in set(b.clients): can_client(s,u,cid)
     if not target: target=User(email=e,pw=hpw(b.password)); s.add(target); s.flush()
     target.email=e; target.role=b.role; target.active=b.active; target.session_version=(target.session_version or 0)+1
+    if b.shared_access is not None:
+        if bool(target.shared_access) != b.shared_access: audit(s,u,"skupni_dostop_spremenjen",details={"user_id":target.id,"omogocen":b.shared_access})
+        target.shared_access=b.shared_access
     if b.password: target.pw=hpw(b.password)
     if b.display_name is not None:
         old_name=target.display_name
@@ -677,6 +708,26 @@ def save_employee(b,s,u,target=None):
     s.query(Assignment).filter_by(user_id=target.id).delete()
     for cid in set(b.clients): s.add(Assignment(user_id=target.id,client_id=cid))
     audit(s,u,"zaposleni_shranjen",details={"user_id":target.id}); s.commit(); return {"ok":True}
+
+
+class SharedAccessIn(BaseModel):
+    user_ids: list[int] = Field(min_length=1,max_length=500)
+    enabled: bool = True
+
+
+@app.put("/api/employees/shared-access")
+def update_shared_access(b:SharedAccessIn,u=Depends(me),s=Depends(db)):
+    require(u)
+    targets=s.query(User).filter(User.id.in_(set(b.user_ids))).all()
+    if len(targets)!=len(set(b.user_ids)): raise HTTPException(404,"Uporabnik ne obstaja.")
+    for target in targets:
+        if target.role=="admin": continue
+        if b.enabled and not target.active: raise HTTPException(400,"Deaktiviranemu uporabniku ne moreš omogočiti skupnega dostopa.")
+        if bool(target.shared_access)!=b.enabled:
+            target.shared_access=b.enabled
+            audit(s,u,"skupni_dostop_spremenjen",details={"user_id":target.id,"omogocen":b.enabled})
+    s.commit()
+    return {"ok":True}
 
 
 @app.post("/api/employees")
@@ -726,9 +777,10 @@ def edit_employee_name(uid:int,b:EmployeeName,u=Depends(me),s=Depends(db)):
 
 
 @app.get("/api/audit")
-def audit_list(u=Depends(me),s=Depends(db)):
+def audit_list(u=Depends(me),s=Depends(db),actor_id:int|None=None):
     q=s.query(Audit)
     if u.role!="admin": q=q.filter(Audit.invoice_id.in_(visible(s,u).with_entities(Invoice.id)))
+    if actor_id is not None: q=q.filter(Audit.user_id==actor_id)
     rows=q.order_by(Audit.id.desc()).limit(500).all()
     names={x.id:x.display_name for x in s.query(User).filter(User.id.in_({a.user_id for a in rows if a.user_id is not None}))}
     return [{"id":a.id,"user_id":a.user_id,"user_name":names.get(a.user_id,""),"invoice_id":a.invoice_id,"action":a.action,"details":a.details,"created":a.created.isoformat()} for a in rows]
@@ -736,12 +788,32 @@ def audit_list(u=Depends(me),s=Depends(db)):
 
 @app.get("/api/dashboard")
 def dashboard(u=Depends(me),s=Depends(db)):
-    rows=[out(i,s) for i in visible(s,u).all()]; counts={}; months={}; companies={}
+    return dashboard_rows([out(i,s) for i in visible(s,u).options(defer(Invoice.file)).all()])
+
+
+def dashboard_rows(rows):
+    counts={}; months={}; companies={}
     for r in rows:
         counts[r["stanje"]]=counts.get(r["stanje"],0)+1
         m=r["created"][:7]; months[m]=months.get(m,0)+1
         c=str(r["client_id"] or "brez"); companies[c]=companies.get(c,0)+1
     return {"total":len(rows),"statuses":counts,"months":months,"clients":companies}
+
+
+@app.get("/api/workspace")
+def workspace(response:Response, view:str="dashboard", actor_id:int|None=None, u=Depends(me),s=Depends(db)):
+    # One authorised snapshot for the browser; never fetch original PDF bytes or call Minimax here.
+    response.headers["Cache-Control"]="no-store"
+    rows=list_(u,s)
+    result={"profile":profile(u),"clients":clients(u,s),"invoices":rows,"overview":dashboard_rows(rows),"events":audit_list(u,s,actor_id) if view=="audit" else None}
+    if view=="minimax" and u.role in ("admin","racunovodja"):
+        result["minimax"]={"stats":minimax_stats_rows(rows),"hist":mm_history(u,s)}
+    if shared(u):
+        result["team"]=[{"id":x.id,"name":x.display_name or f"Uporabnik #{x.id}"} for x in s.query(User).order_by(User.display_name,User.id)]
+    else:
+        result["team"]=list({r["user_id"]:{"id":r["user_id"],"name":r["user_name"] or f"Uporabnik #{r['user_id']}"} for r in rows}.values())
+    if u.role=="admin": result["database_type"]=engine.dialect.name
+    return result
 
 
 @app.get("/api/invoices-csv")

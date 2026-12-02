@@ -53,6 +53,8 @@ class Workflow(unittest.TestCase):
             self.assertEqual(conn.execute(text('SELECT filename FROM invoices WHERE id=9')).scalar(),'old.pdf')
             self.assertEqual(conn.execute(text('SELECT role FROM users WHERE id=1')).scalar(),'racunovodja')
             self.assertEqual(conn.execute(text('SELECT display_name FROM users WHERE id=1')).scalar(),'')
+            self.assertIn('last_login',{c['name'] for c in inspect(conn).get_columns('users')})
+            self.assertIn('last_seen',{c['name'] for c in inspect(conn).get_columns('users')})
             self.assertIn('client_id',{c['name'] for c in inspect(conn).get_columns('invoices')})
     def test_employee_display_names(self):
         rows=self.c.get('/api/employees',headers=self.a).json()
@@ -75,6 +77,59 @@ class Workflow(unittest.TestCase):
         self.assertEqual(r.json()['role'],'pregledovalec')
         self.assertEqual(self.c.get('/api/me',headers=h).json()['display_name'],'Mirko Novak')
         self.assertNotEqual(self.c.get('/api/me',headers=self.a).json()['display_name'],'Mirko Novak')
+    def test_user_directory_presence(self):
+        self.assertEqual(self.c.get('/api/employees',headers=self.headers['reader']).status_code,403)
+        self.assertEqual(self.c.post('/api/me/presence').status_code,401)
+        self.assertEqual(self.c.post('/api/me/presence',headers=self.headers['reader']).status_code,200)
+        rows=self.c.get('/api/employees',headers=self.a).json()
+        self.assertGreaterEqual(len(rows),4)
+        reader=next(x for x in rows if x['email']=='reader@example.test')
+        self.assertTrue(reader['recently_active'])
+        self.assertTrue(reader['last_login'])
+        self.assertTrue(reader['last_seen'])
+        self.assertNotIn('pw',reader)
+        from datetime import datetime,timedelta
+        with main.SessionLocal() as db:
+            u=db.get(main.User,reader['id']);u.last_seen=datetime.utcnow()-timedelta(minutes=3);db.commit()
+        reader=next(x for x in self.c.get('/api/employees',headers=self.a).json() if x['id']==reader['id'])
+        self.assertFalse(reader['recently_active'])
+
+    def test_shared_workspace(self):
+        a=self.a; other=self.headers['other']; reader=self.headers['reader']; accountant=self.headers['accountant']
+        rows=self.c.get('/api/employees',headers=a).json()
+        oid=next(x['id'] for x in rows if x['email']=='other@example.test')
+        rid=next(x['id'] for x in rows if x['email']=='reader@example.test')
+        self.assertEqual(self.c.put('/api/employees/shared-access',headers=other,json={'user_ids':[oid]}).status_code,403)
+        with patch.object(main,'extract',return_value=D.copy()):
+            doc=self.c.post('/api/invoices',headers=accountant,files={'files':('shared-test.pdf',b'%PDF-shared-test','application/pdf')}).json()[0]
+        iid=doc['id']; path=f'/api/invoices/{iid}'
+        self.assertEqual(self.c.get(path+'/document',headers=other).status_code,404)
+        self.assertEqual(self.c.put('/api/employees/shared-access',headers=a,json={'user_ids':[oid,rid]}).status_code,200)
+        try:
+            self.c.put('/api/me/name',headers=other,json={'display_name':'Maja'})
+            self.assertEqual(self.c.get(path+'/document',headers=other).status_code,200)
+            snap=self.c.get('/api/workspace?view=audit',headers=other).json()
+            self.assertTrue(snap['profile']['shared_access']);self.assertIn(iid,[i['id'] for i in snap['invoices']]);self.assertIn(self.cid,[c['id'] for c in snap['clients']])
+            self.assertEqual(self.c.put(path,headers=reader,json={'data':D,'revision':doc['revision']}).status_code,403)
+            self.assertEqual(self.c.put(path,headers=other,json={'data':{**D,'stevilka_racuna':'MAJA-1'},'revision':doc['revision']}).status_code,200)
+            snap=self.c.get('/api/workspace?view=audit',headers=accountant).json()
+            changed=next(i for i in snap['invoices'] if i['id']==iid)
+            self.assertEqual(changed['data']['stevilka_racuna'],'MAJA-1');self.assertEqual(changed['user_id'],doc['user_id'])
+            self.assertEqual(self.c.put(path,headers=accountant,json={'data':D,'revision':doc['revision']}).status_code,409)
+            with patch.object(main,'extract',return_value=D.copy()):
+                new=self.c.post('/api/invoices',headers=other,files={'files':('maja.pdf',b'%PDF-maja','application/pdf')}).json()[0]
+                duplicate=self.c.post('/api/invoices',headers=a,files={'files':('maja.pdf',b'%PDF-maja','application/pdf')}).json()[0]
+            self.assertIn('error',duplicate);self.assertEqual(new['user_name'],'Maja')
+            snap=self.c.get(f'/api/workspace?view=audit&actor_id={oid}',headers=a).json()
+            self.assertTrue(any(i['id']==new['id'] and i['user_id']==oid for i in snap['invoices']))
+            self.assertTrue(any(e['invoice_id']==iid and e['action']=='urejen' for e in snap['events']))
+            self.assertTrue(all(e['user_id']==oid for e in snap['events']))
+            self.assertIn({'id':oid,'name':'Maja'},snap['team']);self.assertNotIn('email',snap['team'][0])
+        finally:
+            self.c.put('/api/employees/shared-access',headers=a,json={'user_ids':[oid,rid],'enabled':False})
+        self.assertEqual(self.c.get(path+'/document',headers=other).status_code,404)
+        self.assertNotIn(iid,[i['id'] for i in self.c.get('/api/workspace',headers=other).json()['invoices']])
+
     def test_validation(self):
         self.assertTrue(iban_ok('GB82 WEST 1234 5698 7654 32'))
         self.assertFalse(iban_ok('GB82 WEST 1234 5698 7654 33'))
@@ -103,7 +158,7 @@ class Workflow(unittest.TestCase):
         from io import BytesIO
         r=self.c.get('/api/invoices-xlsx',headers=self.a);self.assertEqual(r.status_code,200)
         self.assertGreater(load_workbook(BytesIO(r.content)).active.max_row,1)
-        r=self.c.get('/api/invoices-xlsx',headers=self.headers['other']);self.assertEqual(load_workbook(BytesIO(r.content)).active.max_row,1)
+        r=self.c.get('/api/invoices-xlsx',headers=self.headers['other']);self.assertEqual(load_workbook(BytesIO(r.content)).active.max_row,1+len(self.c.get('/api/invoices',headers=self.headers['other']).json()))
     def test_ocr_failure(self):
         with patch.object(main,'extract',side_effect=RuntimeError('test')):
             r=self.c.post('/api/invoices',headers=self.a,files={'files':('failed.pdf',b'%PDF-failed','application/pdf')},data={'client_id':self.cid})

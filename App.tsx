@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 
 type Inv = { id: number; revision: number; client_id: number | null; user_id: number; user_name?: string; created: string; mime: string; filename: string; status: string; stanje: string; vrsta: string; data: any; warnings: string[]; napaka?: string | null; minimax_id?: string | null };
 
@@ -88,6 +88,15 @@ export default function App() {
   const [savingName, setSavingName] = useState(false);
   const [clients, setClients] = useState<any[]>([]);
   const [employees, setEmployees] = useState<any[]>([]);
+  const [team, setTeam] = useState<{id:number;name:string}[]>([]);
+  const [auditActor,setAuditActor]=useState("");
+  const [syncTime,setSyncTime]=useState("");
+  const [syncError,setSyncError]=useState(false);
+  const [dbType,setDbType]=useState("");
+  const [dirty,setDirty]=useState(false);
+  const syncGeneration=useRef(0);
+  const [userSearch, setUserSearch] = useState("");
+  const [userStatus, setUserStatus] = useState("");
   const [events, setEvents] = useState<any[]>([]);
   const [overview, setOverview] = useState<any>(null);
   const [clientId, setClientId] = useState("");
@@ -104,16 +113,16 @@ export default function App() {
   const canEdit = canApprove || profile?.role === "zaposleni";
 
 
-  const logout = () => { localStorage.removeItem("tok"); setTok(null); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setTab("dashboard"); };
+  const logout = () => { localStorage.removeItem("tok"); setTok(null); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setTab("dashboard"); };
   const api = async (path: string, opt: RequestInit = {}) => {
     const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), ...(tok ? { Authorization: "Bearer " + tok } : {}) } });
-    if (r.status === 401 && tok) logout();
+    if (r.status === 401 && tok && localStorage.getItem("tok")===tok) logout();
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
     return r;
   };
   const jpost = (path: string, body: any, method = "POST") =>
     api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const load = async () => setList(await (await api("/invoices")).json());
+  const load = async () => { const generation=++syncGeneration.current; const rows=await (await api("/invoices",{cache:"no-store"})).json(); if(generation===syncGeneration.current)setList(rows); };
   const loadDash = async () => {
     try {
       const [st, stats, hist] = await Promise.all([api("/minimax/status"), api("/minimax/stats"), api("/minimax/history")].map(p => p.then(r => r.json())));
@@ -123,14 +132,59 @@ export default function App() {
   const getJson = async (path: string) => (await api(path)).json();
   const refreshWorkspace = async () => { const p = await getJson("/me"); setProfile(p);setClients(await getJson("/clients")); };
   const saveOwnName = async () => { if (!ownName.trim() || savingName) return; setSavingName(true);setMsg("");try { const p = await (await jpost("/me/name",{display_name:ownName},"PUT")).json();setProfile(p);setOwnName("");await load(); } catch(e:any) {setMsg(e.message);} finally {setSavingName(false);} };
-  useEffect(() => { if (tok) { load().catch(e => setMsg(e.message)); refreshWorkspace().catch(e=>setMsg(e.message)); } }, [tok]);
-  useEffect(() => { if (!tok) return; const path = tab==="dashboard"?"/dashboard":tab==="employees"?"/employees":tab==="audit"?"/audit":null; if(path) getJson(path).then(tab==="dashboard"?setOverview:tab==="employees"?setEmployees:setEvents).catch(e=>setMsg(e.message)); }, [tab,tok]);
+  useEffect(() => {
+    if(!tok || busy)return;
+    let cancelled=false,running=false;
+    const refresh=async()=>{
+      if(cancelled || running || document.visibilityState!=="visible")return;
+      running=true; const generation=++syncGeneration.current;
+      try {
+        const path=`/workspace?view=${tab}${tab==="audit"&&auditActor?`&actor_id=${encodeURIComponent(auditActor)}`:""}`;
+        const w=await (await api(path,{cache:"no-store"})).json();
+        if(cancelled || generation!==syncGeneration.current)return;
+        setProfile(w.profile);setClients(w.clients);setList(w.invoices);setSel(old=>old&&!w.invoices.some((i:Inv)=>i.id===old.id)?null:old);setOverview(w.overview);setTeam(w.team||[]);setDbType(w.database_type||"");
+        if(w.events)setEvents(w.events);
+        if(w.minimax)setDash((old:any)=>({st:old?.st||{povezano:false,sporocilo:"Preverjanje povezave…"},...w.minimax}));
+        setSyncTime(new Date().toLocaleTimeString("sl-SI"));setSyncError(false);
+      }catch{if(!cancelled)setSyncError(true);}finally{running=false;}
+    };
+    refresh();const timer=window.setInterval(refresh,10000);
+    document.addEventListener("visibilitychange",refresh);window.addEventListener("focus",refresh);
+    return()=>{cancelled=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);window.removeEventListener("focus",refresh);};
+  },[tok,tab,auditActor,busy]);
+  useEffect(()=>{
+    if(!sel || busy)return;
+    const current=list.find(i=>i.id===sel.id);
+    if(!current)return;
+    if(!dirty && (current.revision>sel.revision || (current.revision===sel.revision && (current.stanje!==sel.stanje || current.user_name!==sel.user_name)))){setSel(current);setPrev(null);}
+  },[list,sel,busy,dirty]);
+  useEffect(() => {
+    if (!tok || !profile?.id) return;
+    const ping = () => { if (document.visibilityState === "visible") api("/me/presence", {method:"POST"}).catch(()=>{}); };
+    ping(); const timer = window.setInterval(ping, 60000);
+    document.addEventListener("visibilitychange",ping);
+    return () => {window.clearInterval(timer);document.removeEventListener("visibilitychange",ping);};
+  },[tok,profile?.id]);
+  useEffect(() => {
+    if (!tok || !admin || tab!=="employees") return;
+    let cancelled=false;
+    const refresh=async()=>{try{const rows=await getJson("/employees");if(!cancelled)setEmployees(rows);}catch(e:any){if(!cancelled)setMsg(e.message);}};
+    refresh();const timer=window.setInterval(refresh,30000);
+    return ()=>{cancelled=true;window.clearInterval(timer);};
+  },[tok,admin,tab]);
   useEffect(() => { setDocUrl(""); if(!sel || !tok) return; let active=true; let url=""; api(`/invoices/${sel.id}/document`).then(r=>r.blob()).then(b=>{ if(active){url=URL.createObjectURL(b);setDocUrl(url);} }).catch(e=>{if(active)setMsg(e.message);});return ()=>{active=false;if(url)URL.revokeObjectURL(url);}; },[sel?.id,tok]);
   const saveCompany = async () => { try { await jpost(companyForm.id?`/clients/${companyForm.id}`:"/clients",companyForm,companyForm.id?"PUT":"POST"); await refreshWorkspace(); setCompanyForm({name:"",tax:"",registration:"",address:"",contact:"",minimax_org:""});setMsg("✔ Stranka shranjena."); } catch(e:any){setMsg(e.message);} };
   const saveEmployee = async () => { try { await jpost(employeeForm.id?`/employees/${employeeForm.id}`:"/employees",employeeForm,employeeForm.id?"PUT":"POST");setEmployees(await getJson("/employees"));await refreshWorkspace();await load();setEmployeeForm({email:"",display_name:"",password:"",role:"zaposleni",active:true,clients:[]});setMsg("✔ Zaposleni shranjen."); } catch(e:any){setMsg(e.message);} };
+  const changeSharedAccess=async(ids:number[],enabled:boolean)=>{
+    if(!ids.length)return;
+    if(enabled&&!window.confirm("Izbrani uporabniki bodo imeli dostop do vseh poslovnih strank in računov. Nadaljujem?"))return;
+    try{await jpost("/employees/shared-access",{user_ids:ids,enabled},"PUT");setEmployees(await getJson("/employees"));setMsg("✔ Skupni dostop posodobljen.");}catch(e:any){setMsg(e.message);}
+  };
+  const showUserInvoices=(id:number)=>{if(dirty&&!window.confirm("Zavrzi neshranjene spremembe?"))return;setEmployeeFilter(String(id));setClientId("");setMonth("");setSearch("");setStatusFilter("");setSel(null);setPrev(null);setDirty(false);setTab("racuni");};
+  const showUserActivity=(id:number)=>{setAuditActor(String(id));setEvents([]);setTab("audit");};
   const saveEmployeeName = async () => { if (!nameEdit) return; try { await jpost(`/employees/${nameEdit.id}/name`,{display_name:nameEdit.value},"PUT");setNameEdit(null);setEmployees(await getJson("/employees"));await refreshWorkspace();await load();setMsg("✔ Ime zaposlenega shranjeno."); } catch(e:any){setMsg(e.message);} };
   const downloadCsv = async () => { try { const b=await (await api("/invoices-xlsx")).blob();const url=URL.createObjectURL(b); const a=document.createElement("a");a.href=url;a.download="racuni.xlsx";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000); } catch(e:any){setMsg(e.message);} };
-  const invoiceAction = async (action:string) => {if(!sel)return;setBusy(true);try {setSel(await (await api(`/invoices/${sel.id}/${action}`,{method:"POST"})).json());setPrev(null);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}};
+  const invoiceAction = async (action:string) => {if(!sel)return;setBusy(true);try {setSel(await (await api(`/invoices/${sel.id}/${action}?revision=${sel.revision}`,{method:"POST"})).json());setPrev(null);setDirty(false);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}};
 
   useEffect(() => { if (tok && tab === "minimax") loadDash(); }, [tab, tok]);
 
@@ -148,32 +202,32 @@ export default function App() {
       const res: any[] = await (await api("/invoices", { method: "POST", body: fd })).json();
       const errs = res.filter(r => r.error).map(r => `${r.filename}: ${r.error}`);
       if (errs.length) setMsg(errs.join("\n"));
-      await load(); const ok = res.find(r => !r.error); if (ok) { setSel(ok); setPrev(null); }
+      await load(); const ok = res.find(r => !r.error); if (ok) { setSel(ok); setPrev(null); setDirty(false); }
     } catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
   };
   const save = async (confirmIt: boolean) => {
     if (!sel) return null;
     const u = await (await jpost(`/invoices/${sel.id}`, { data: sel.data, confirm: confirmIt, revision: sel.revision, acknowledge: confirmIt }, "PUT")).json();
-    setSel(u); load(); return u as Inv;
+    setSel(u); setDirty(false); await load(); return u as Inv;
   };
-  const pick = (i: Inv) => { setSel(i); setPrev(null); setChoice({ create: false, id: null }); setMsg(""); };
+  const pick = (i: Inv) => { if(dirty && !window.confirm("Zavrzi neshranjene spremembe?"))return; setDirty(false);setSel(i); setPrev(null); setChoice({ create: false, id: null }); setMsg(""); };
   const exportZip = async () => {
     if (!sel) return;
     const b = await (await api(`/invoices/${sel.id}/export`)).blob();
     const a = document.createElement("a"); a.href = URL.createObjectURL(b);
     a.download = sel.filename.replace(/\.[^.]+$/, "") + "_minimax.zip"; a.click();
   };
-  const remove = async () => { if (sel && window.confirm("Arhiviram račun? Original ostane shranjen.")) { await api(`/invoices/${sel.id}`, { method: "DELETE" }); setSel(null); setPrev(null); load(); } };
+  const remove = async () => { if (sel && window.confirm("Arhiviram račun? Original ostane shranjen.")) { await api(`/invoices/${sel.id}?revision=${sel.revision}`, { method: "DELETE" }); setSel(null); setPrev(null); setDirty(false); await load(); } };
   const openPreview = async () => {
     if (!sel) return; setBusy(true); setMsg("");
     try { const u = await save(false); setPrev(await (await api(`/invoices/${(u || sel).id}/minimax/preview`, { method: "POST" })).json()); }
     catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
   };
   const push = async () => {
-    if (!sel || !window.confirm("Potrjujem, da sem preveril original, podatke in opozorila. Prenesi osnutek v Minimax?")) return; setBusy(true); setMsg("");
+    if (!sel || stale || !window.confirm("Potrjujem, da sem preveril original, podatke in opozorila. Prenesi osnutek v Minimax?")) return; setBusy(true); setMsg("");
     try {
-      await save(true);
-      const r = await (await jpost(`/invoices/${sel.id}/minimax`, { customer_id: choice.id, create_partner: choice.create })).json();
+      const approved=await save(true);
+      const r = await (await jpost(`/invoices/${sel.id}/minimax`, { customer_id: choice.id, create_partner: choice.create, revision:approved?.revision })).json();
       if (r.ok) { setMsg("✔ " + r.sporocilo); setPrev(null); }
       else { setMsg(r.sporocilo); if (r.koda === "stranka_ni") setPrev((p: any) => ({ ...p, stranka: { match: null, customer: null, kandidati: r.kandidati || [] } })); }
       await load(); const cur = (await (await api("/invoices")).json() as Inv[]).find(x => x.id === sel.id); if (cur) setSel(cur);
@@ -235,7 +289,9 @@ export default function App() {
   const blocked = !!prev?.podvojen || prev?.vrsta !== "prejeti" || !prev?.povezano;
   const needPartner = prev && !stranka?.customer;
   const canPush = !!prev && !blocked && (!needPartner || choice.create || !!choice.id);
-  const locked = !canEdit || ["Osnutek v Minimaxu","Preveri prenos","Arhiviran","V obdelavi"].includes(sel?.stanje || "");
+  const latest = sel ? list.find(i=>i.id===sel.id) : undefined;
+  const stale = !!(sel && latest && (latest.revision>sel.revision || (latest.revision===sel.revision && latest.stanje!==sel.stanje)));
+  const locked = stale || !canEdit || ["Osnutek v Minimaxu","Preveri prenos","Arhiviran","V obdelavi"].includes(sel?.stanje || "");
   const filtered = list.filter(i => (!clientId || String(i.client_id)===clientId) && (!statusFilter || i.stanje===statusFilter) && (!month || i.created.startsWith(month)) && (!employeeFilter || String(i.user_id)===employeeFilter) && (!search || [i.filename,get(i.data,"dobavitelj.naziv"),get(i.data,"kupec.naziv"),get(i.data,"stevilka_racuna")].join(" ").toLowerCase().includes(search.toLowerCase())));
 
   return (
@@ -244,7 +300,7 @@ export default function App() {
         <div className="mx-auto flex max-w-screen-2xl items-center justify-between gap-3 px-4 py-3">
           <Logo />
           <nav className="flex flex-wrap items-center gap-1">
-            {([["dashboard","Pregled","chart"],["racuni", "Računi", "file"], ["clients","Stranke","file"],["employees","Zaposleni","file"],["audit","Zgodovina","refresh"],["minimax", "Minimax", "link"]] as const).filter(([t])=>(t!=="employees" || admin) && (t!=="minimax" || canApprove)).map(([t, l, ic]) => (
+            {([["dashboard","Pregled","chart"],["racuni", "Računi", "file"], ["clients","Stranke","file"],["employees","Uporabniki","file"],["audit","Zgodovina","refresh"],["minimax", "Minimax", "link"]] as const).filter(([t])=>(t!=="employees" || admin) && (t!=="minimax" || canApprove)).map(([t, l, ic]) => (
               <button key={t} onClick={() => setTab(t)} className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition ${tab === t ? "bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300" : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"}`}>
                 <Ico n={ic} c="w-4 h-4" /><span>{l}</span></button>))}
             <button onClick={logout} className="ml-1 inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Odjava"><Ico n="logout" c="w-4 h-4" /><span className="hidden sm:inline">Odjava</span></button>
@@ -254,11 +310,12 @@ export default function App() {
 
       <main className="mx-auto w-full max-w-screen-2xl flex-1 space-y-6 px-4 py-6">
         {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
+        <div className="text-xs text-slate-500 flex flex-wrap gap-3 items-center"><span className={syncError?"text-red-600":"text-emerald-600"}>{syncError?"Sinhronizacija ni uspela – ponovni poskus samodejno":syncTime?`● Sinhronizirano ob ${syncTime}`:"Povezovanje…"}</span><span>{profile?.shared_access?"Skupno delovno okolje":"Dodeljeni in lastni računi"} · osvežitev vsakih 10 s</span>{admin&&dbType==="sqlite"&&<span className="text-amber-600">SQLite: preveri trajno shranjevanje na Renderju.</span>}</div>
 
         {tab === "dashboard" && <section className="space-y-5"><div><h1 className="text-3xl font-bold">Nadzorna plošča</h1><p className="text-slate-500">{profile?.display_name || profile?.email} · {profile?.role}</p></div><div className="grid grid-cols-2 md:grid-cols-4 gap-3">{[["Vsi računi",overview?.total??0],["Poslovne stranke",clients.length],...Object.entries(overview?.statuses||{})].map(([label,n])=><div key={String(label)} className={`${card} p-5`}><p className="text-sm text-slate-500">{String(label)}</p><p className="text-3xl font-bold mt-2">{String(n)}</p></div>)}</div><div className={`${card} p-5 space-y-3`}><h2 className="font-bold">Računi po mesecih</h2>{Object.entries(overview?.months||{}).sort().map(([m,n])=><div key={m} className="flex gap-3 items-center text-sm"><span>{m}</span><div className="flex-1 bg-slate-100 dark:bg-slate-800 rounded"><div className="h-4 rounded bg-blue-500" style={{width:`${100*Number(n)/Math.max(1,overview.total)}%`}}/></div><b>{String(n)}</b></div>)}</div><div className={`${card} p-5 space-y-2`}><h2 className="font-bold">Računi po strankah</h2>{Object.entries(overview?.clients||{}).map(([id,n])=><div key={id} className="flex justify-between text-sm"><span>{clients.find(c=>String(c.id)===id)?.name||"Brez dodeljene stranke"}</span><b>{String(n)}</b></div>)}</div><button className={btnP} onClick={()=>setTab("racuni")}>Odpri račune</button></section>}
         {tab === "clients" && <section className="space-y-4"><h1 className="text-2xl font-bold">Poslovne stranke</h1>{admin&&<div className={`${card} p-5 space-y-3`}><h2 className="font-semibold">{companyForm.id?"Uredi stranko":"Nova stranka"}</h2><div className="grid sm:grid-cols-2 gap-3">{[["name","Naziv"],["tax","Davčna številka"],["registration","Matična številka"],["address","Naslov"],["contact","Kontakt"],["minimax_org","ID organizacije Minimax"]].map(([k,l])=><label key={k} className="text-sm">{l}<input className={inp} value={companyForm[k]||""} onChange={e=>setCompanyForm({...companyForm,[k]:e.target.value})}/></label>)}</div><button className={btnP} onClick={saveCompany}>Shrani stranko</button></div>}<div className="grid sm:grid-cols-2 gap-3">{clients.map(c=><div key={c.id} className={`${card} p-4 space-y-2`}><h2 className="font-bold">{c.name}</h2><p className="text-sm text-slate-500">Davčna: {c.tax} · Minimax: {c.minimax_org||"ni nastavljen"}</p><p className="text-sm">{c.address} {c.contact}</p><button className={btnS} onClick={()=>{setClientId(String(c.id));setTab("racuni");}}>Računi stranke</button>{admin&&<button className={btnS} onClick={()=>setCompanyForm({...c})}>Uredi</button>}</div>)}</div></section>}
-        {tab === "employees" && admin && <section className="space-y-4"><h1 className="text-2xl font-bold">Zaposleni in pravice</h1><div className={`${card} p-5 space-y-3`}><h2 className="font-bold">{employeeForm.id?"Uredi zaposlenega":"Nov zaposleni"}</h2><input className={inp} placeholder="Ime in priimek" maxLength={120} value={employeeForm.display_name||""} onChange={e=>setEmployeeForm({...employeeForm,display_name:e.target.value})}/><input className={inp} placeholder="E-naslov" value={employeeForm.email} onChange={e=>setEmployeeForm({...employeeForm,email:e.target.value})}/><input className={inp} type="password" placeholder="Geslo (pri urejanju pusti prazno za nespremenjeno)" value={employeeForm.password} onChange={e=>setEmployeeForm({...employeeForm,password:e.target.value})}/><select className={inp} value={employeeForm.role} onChange={e=>setEmployeeForm({...employeeForm,role:e.target.value})}>{["admin","racunovodja","pregledovalec","zaposleni"].map(r=><option key={r}>{r}</option>)}</select><label className="flex gap-2"><input type="checkbox" checked={employeeForm.active} onChange={e=>setEmployeeForm({...employeeForm,active:e.target.checked})}/>Aktiven</label><p className="font-semibold text-sm">Dodeljene stranke</p>{clients.map(c=><label key={c.id} className="flex gap-2 text-sm"><input type="checkbox" checked={employeeForm.clients.includes(c.id)} onChange={e=>setEmployeeForm({...employeeForm,clients:e.target.checked?[...employeeForm.clients,c.id]:employeeForm.clients.filter((x:number)=>x!==c.id)})}/>{c.name}</label>)}<button className={btnP} onClick={saveEmployee}>Shrani zaposlenega</button></div>{employees.map(e=><div key={e.id} className={`${card} p-4 flex justify-between items-center`}><div><b>{e.display_name || e.email}</b>{e.display_name&&<p className="text-sm text-slate-500">{e.email}</p>}<p className="text-sm text-slate-500">{e.role} · {e.active?"Aktiven":"Deaktiviran"}</p>{nameEdit?.id===e.id&&<div className="mt-2 flex flex-wrap gap-2"><input className={inp} aria-label="Ime in priimek" maxLength={120} value={nameEdit.value} onChange={ev=>setNameEdit({id:e.id,value:ev.target.value})}/><button className={btnP} onClick={saveEmployeeName}>Shrani ime</button><button className={btnS} onClick={()=>setNameEdit(null)}>Prekliči</button></div>}</div><div className="flex flex-wrap gap-2"><button className={btnS} onClick={()=>setNameEdit({id:e.id,value:e.display_name||""})}>Uredi ime</button>{e.id!==profile.id&&<button className={btnS} onClick={()=>setEmployeeForm({...e,password:""})}>Uredi</button>}</div></div>)}</section>}
-        {tab === "audit" && <section className="space-y-4"><h1 className="text-2xl font-bold">Revizijska sled</h1>{events.map(e=><div key={e.id} className={`${card} p-4`}><b>{e.action.replaceAll("_"," ")}</b><p className="text-sm text-slate-500">{new Date(e.created+"Z").toLocaleString("sl-SI")} · {e.user_name || `Uporabnik #${e.user_id}`} · račun #{e.invoice_id||"—"}</p><p className="text-xs break-all">{JSON.stringify(e.details)}</p></div>)}</section>}
+        {tab === "employees" && admin && <section className="space-y-4"><div><h1 className="text-2xl font-bold">Uporabniki</h1><p className="text-sm text-slate-500">Vsi registrirani uporabniki, njihove pravice in nedavna aktivnost. Seznam se osveži vsakih 30 sekund.</p></div><div className={`${card} p-4 space-y-2`}><h2 className="font-bold">Skupno delovno okolje</h2><p className="text-sm text-slate-500">Skupni dostop omogoči samo zaposlenim, ki smejo videti vse račune in stranke. Vloge za urejanje in potrjevanje ostanejo enake.</p><button className={btnP} onClick={()=>changeSharedAccess(employees.filter(e=>e.active&&e.role!=="admin"&&!e.shared_access).map(e=>e.id),true)} disabled={!employees.some(e=>e.active&&e.role!=="admin"&&!e.shared_access)}>Omogoči skupni dostop vsem aktivnim sodelavcem</button></div><div className="grid grid-cols-2 md:grid-cols-4 gap-3">{[["Vsi uporabniki",employees.length],["Omogočeni",employees.filter(e=>e.active).length],["Nedavno aktivni",employees.filter(e=>e.recently_active).length],["Deaktivirani",employees.filter(e=>!e.active).length]].map(([label,n])=><div key={String(label)} className={`${card} p-4`}><p className="text-sm text-slate-500">{label}</p><p className="text-2xl font-bold">{n}</p></div>)}</div><div className={`${card} p-4 grid sm:grid-cols-2 gap-3`}><input className={inp} placeholder="Išči po imenu ali e-naslovu" value={userSearch} onChange={e=>setUserSearch(e.target.value)}/><select className={inp} value={userStatus} onChange={e=>setUserStatus(e.target.value)}><option value="">Vsi uporabniki</option><option value="recent">Nedavno aktivni</option><option value="enabled">Omogočeni</option><option value="disabled">Deaktivirani</option></select><p className="text-xs text-slate-500 sm:col-span-2">Nedavno aktiven pomeni zaznano aktivnost v zadnjih 2 minutah, ne nujno trenutno prijavljen. Stare prijave niso bile zabeležene.</p></div><div className={`${card} p-5 space-y-3`}><h2 className="font-bold">{employeeForm.id?"Uredi zaposlenega":"Nov zaposleni"}</h2><input className={inp} placeholder="Ime in priimek" maxLength={120} value={employeeForm.display_name||""} onChange={e=>setEmployeeForm({...employeeForm,display_name:e.target.value})}/><input className={inp} placeholder="E-naslov" value={employeeForm.email} onChange={e=>setEmployeeForm({...employeeForm,email:e.target.value})}/><input className={inp} type="password" placeholder="Geslo (pri urejanju pusti prazno za nespremenjeno)" value={employeeForm.password} onChange={e=>setEmployeeForm({...employeeForm,password:e.target.value})}/><select className={inp} value={employeeForm.role} onChange={e=>setEmployeeForm({...employeeForm,role:e.target.value})}>{["admin","racunovodja","pregledovalec","zaposleni"].map(r=><option key={r}>{r}</option>)}</select><label className="flex gap-2"><input type="checkbox" checked={employeeForm.active} onChange={e=>setEmployeeForm({...employeeForm,active:e.target.checked})}/>Aktiven</label><label className="flex gap-2"><input type="checkbox" checked={!!employeeForm.shared_access} onChange={e=>setEmployeeForm({...employeeForm,shared_access:e.target.checked})}/>Skupni dostop do vseh računov in strank</label><p className="font-semibold text-sm">Dodeljene stranke</p>{clients.map(c=><label key={c.id} className="flex gap-2 text-sm"><input type="checkbox" checked={employeeForm.clients.includes(c.id)} onChange={e=>setEmployeeForm({...employeeForm,clients:e.target.checked?[...employeeForm.clients,c.id]:employeeForm.clients.filter((x:number)=>x!==c.id)})}/>{c.name}</label>)}<button className={btnP} onClick={saveEmployee}>Shrani zaposlenega</button></div>{employees.filter(e=>(`${e.display_name||""} ${e.email}`.toLowerCase().includes(userSearch.trim().toLowerCase())) && (!userStatus || (userStatus==="recent"?e.recently_active:userStatus==="enabled"?e.active:!e.active))).map(e=><div key={e.id} className={`${card} p-4 flex justify-between items-center`}><div><b>{e.display_name || e.email}</b>{e.display_name&&<p className="text-sm text-slate-500">{e.email}</p>}<p className="text-sm text-slate-500">{e.role} · {e.active?"Omogočen":"Deaktiviran"} · {e.shared_access?"Skupni dostop":"Omejen dostop"}</p><p className="text-sm font-medium">Naloženih računov: {list.filter(i=>i.user_id===e.id).length}</p><p className="text-sm mt-1"><span className={e.recently_active?"text-emerald-600 font-medium":"text-slate-500"}>{e.recently_active?"● Nedavno aktiven":"○ Ni nedavne aktivnosti"}</span></p><p className="text-xs text-slate-500">Zadnja prijava: {e.last_login?new Date(e.last_login).toLocaleString("sl-SI"):"Ni zabeležena"}</p><p className="text-xs text-slate-500">Zadnja aktivnost: {e.last_seen?new Date(e.last_seen).toLocaleString("sl-SI"):"Ni zabeležena"}</p>{nameEdit?.id===e.id&&<div className="mt-2 flex flex-wrap gap-2"><input className={inp} aria-label="Ime in priimek" maxLength={120} value={nameEdit.value} onChange={ev=>setNameEdit({id:e.id,value:ev.target.value})}/><button className={btnP} onClick={saveEmployeeName}>Shrani ime</button><button className={btnS} onClick={()=>setNameEdit(null)}>Prekliči</button></div>}</div><div className="flex flex-wrap gap-2"><button className={btnP} onClick={()=>showUserInvoices(e.id)}>Računi</button><button className={btnS} onClick={()=>showUserActivity(e.id)}>Aktivnost</button>{e.role!=="admin"&&e.active&&<button className={btnS} onClick={()=>changeSharedAccess([e.id],!e.shared_access)}>{e.shared_access?"Omeji dostop":"Omogoči skupni dostop"}</button>}<button className={btnS} onClick={()=>setNameEdit({id:e.id,value:e.display_name||""})}>Uredi ime</button>{e.id!==profile.id&&<button className={btnS} onClick={()=>setEmployeeForm({...e,password:""})}>Uredi</button>}</div></div>)}</section>}
+        {tab === "audit" && <section className="space-y-4"><h1 className="text-2xl font-bold">Revizijska sled</h1><select className={inp} value={auditActor} onChange={e=>{setEvents([]);setAuditActor(e.target.value);}}><option value="">Vsi zaposleni</option>{team.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select><p className="text-sm text-slate-500">Zadnjih 500 zabeleženih dogodkov za izbrani filter.</p>{!events.length&&<p>Ni zabeleženih dogodkov.</p>}{events.map(e=><div key={e.id} className={`${card} p-4`}><b>{e.action.replaceAll("_"," ")}</b><p className="text-sm text-slate-500">{new Date(e.created+"Z").toLocaleString("sl-SI")} · {e.user_name || `Uporabnik #${e.user_id}`} · račun #{e.invoice_id||"—"}</p><p className="text-xs break-all">{JSON.stringify(e.details)}</p></div>)}</section>}
         {tab === "minimax" && (
           <section className="space-y-6">
             <div><h1 className="text-2xl font-bold tracking-tight">Minimax</h1><p className="text-sm text-slate-500 mt-1">Stanje povezave, pregled prenosov in zgodovina.</p></div>
@@ -305,7 +362,7 @@ export default function App() {
           </section>)}
 
         {tab === "racuni" && (<>
-          <div className={`${card} p-4 grid sm:grid-cols-3 gap-3`}><input className={inp} placeholder="Išči račun, kupca, dobavitelja" value={search} onChange={e=>setSearch(e.target.value)}/><select className={inp} value={clientId} onChange={e=>setClientId(e.target.value)}><option value="">Vse stranke / uvoz brez stranke</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select className={inp} value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">Vsi statusi</option>{Array.from(new Set(list.map(i=>i.stanje))).map(x=><option key={x}>{x}</option>)}</select><input className={inp} type="month" value={month} onChange={e=>setMonth(e.target.value)}/><select className={inp} value={employeeFilter} onChange={e=>setEmployeeFilter(e.target.value)}><option value="">Vsi zaposleni</option>{Array.from(new Set(list.map(i=>i.user_id))).map(x=><option key={x} value={x}>{list.find(i=>i.user_id===x)?.user_name || `Uporabnik #${x}`}</option>)}</select><button className={btnS} onClick={downloadCsv}>Izvoz Excel (.xlsx)</button></div>
+          <div className={`${card} p-4 grid sm:grid-cols-3 gap-3`}><input className={inp} placeholder="Išči račun, kupca, dobavitelja" value={search} onChange={e=>setSearch(e.target.value)}/><select className={inp} value={clientId} onChange={e=>setClientId(e.target.value)}><option value="">Vse stranke / uvoz brez stranke</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select className={inp} value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">Vsi statusi</option>{Array.from(new Set(list.map(i=>i.stanje))).map(x=><option key={x}>{x}</option>)}</select><input className={inp} type="month" value={month} onChange={e=>setMonth(e.target.value)}/><select className={inp} value={employeeFilter} onChange={e=>setEmployeeFilter(e.target.value)}><option value="">Vsi zaposleni</option>{team.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select><button className={btnS} onClick={downloadCsv}>Izvoz Excel (.xlsx)</button></div>
           <div><h1 className="text-2xl font-bold tracking-tight">Računi</h1><p className="text-sm text-slate-500 mt-1">Naložite račun, preverite podatke in ga prenesite v Minimax.</p></div>
           <section
             onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
@@ -322,14 +379,14 @@ export default function App() {
 
           <div className="grid items-start gap-6 lg:grid-cols-[16rem_1fr]">
             <ul className="space-y-2">
-              {!filtered.length && <li className={`${card} p-6 text-center text-sm text-slate-500`}>Še ni računov. Naložite prvega.</li>}
+              {!filtered.length && <li className={`${card} p-6 text-center text-sm text-slate-500`}>Za izbrane filtre ni računov.</li>}
               {filtered.map(i => (
                 <li key={i.id}><button onClick={() => pick(i)} className={`flex w-full items-center gap-3 rounded-2xl border bg-white p-3.5 text-left shadow-sm transition hover:shadow dark:bg-slate-900 ${sel?.id === i.id ? "border-blue-500 ring-2 ring-blue-500/20" : "border-slate-200/80 dark:border-slate-800"}`}>
                   <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-slate-100 text-sm font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">{ini(get(i.data, "dobavitelj.naziv"))}</div>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{get(i.data, "dobavitelj.naziv") || i.filename}</div>
                     <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-slate-500"><span className="truncate">{get(i.data, "stevilka_racuna") || "brez številke"}</span><span className="font-medium text-slate-700 dark:text-slate-300">{eur(get(i.data, "skupaj_bruto"))}</span></div>
-                    <div className="mt-2"><Chip s={i.stanje} /></div>
+                    <p className="text-xs text-slate-500 mt-1">Naložil: {i.user_name||`Uporabnik #${i.user_id}`}</p><div className="mt-2"><Chip s={i.stanje} /></div>
                   </div>
                 </button></li>))}
             </ul>
@@ -337,32 +394,33 @@ export default function App() {
             {sel ? (
               <section className={`${card} space-y-5 p-5 sm:p-6`}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0"><h2 className="text-lg font-bold tracking-tight">{get(d, "dobavitelj.naziv") || "Račun"}</h2><p className="mt-0.5 break-all text-xs text-slate-500">{sel.filename}</p></div>
+                  <div className="min-w-0"><h2 className="text-lg font-bold tracking-tight">{get(d, "dobavitelj.naziv") || "Račun"}</h2><p className="mt-0.5 break-all text-xs text-slate-500">{sel.filename} · Naložil: {sel.user_name||`Uporabnik #${sel.user_id}`}</p></div>
                   <Chip s={sel.stanje} />
                 </div>
+                {stale&&<div className="rounded-xl bg-amber-50 p-3 text-amber-800 text-sm">Sodelavec je medtem spremenil račun. Tvoje spremembe niso prepisane. <button className={btnS} onClick={()=>{if(latest&&(!dirty||window.confirm("Zavrzi svoje neshranjene spremembe in naloži trenutno verzijo?"))){setDirty(false);setSel(latest);setPrev(null);}}}>Naloži zadnjo verzijo</button></div>}
                 {sel.napaka && <div className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">Zadnja napaka: {sel.napaka}</div>}
                 {sel.warnings.length > 0 && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
                     <div className="mb-1 flex items-center gap-2 font-semibold"><Ico n="alert" c="w-4 h-4" />Za pregled</div>
                     <ul className="list-disc space-y-0.5 pl-5">{sel.warnings.map(w => <li key={w}>{w}</li>)}</ul>
                   </div>)}
-                {admin && !sel.client_id && !locked && clients.length>0 && <select className={inp} defaultValue="" onChange={async e=>{if(!e.target.value)return;try{setSel(await (await jpost(`/invoices/${sel.id}/assign`,{client_id:Number(e.target.value)})).json());await load();}catch(e:any){setMsg(e.message);}}}><option value="">Dodeli obstoječi račun poslovni stranki</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>}
+                {admin && !sel.client_id && !locked && clients.length>0 && <select className={inp} defaultValue="" onChange={async e=>{if(!e.target.value)return;try{setSel(await (await jpost(`/invoices/${sel.id}/assign`,{client_id:Number(e.target.value),revision:sel.revision})).json());await load();}catch(e:any){setMsg(e.message);}}}><option value="">Dodeli obstoječi račun poslovni stranki</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>}
                 <div className="grid gap-4 xl:grid-cols-2 items-start">
                 {docUrl&&<div className="rounded-xl overflow-hidden border border-slate-200"><p className="p-2 text-sm font-semibold">Originalni dokument</p>{sel.mime==="application/pdf"?<iframe title="Originalni račun" src={docUrl} className="w-full h-[620px]"/>:<img src={docUrl} alt="Originalni račun" className="max-h-[450px] w-full object-contain"/>}</div>}
                 <div className="grid gap-4 sm:grid-cols-2">
                   {FIELDS.map(([p, l]) => (
                     <div key={p}><label className={lbl}>{l}</label>
-                      <input className={inp} value={String(get(d, p))} disabled={locked} onChange={e => {setPrev(null);setSel({ ...sel, data: set(sel.data, p, e.target.value) });}} />{d.ocr_polja?.[p]&&<p className="text-xs text-slate-500">AI ocena: {d.ocr_polja[p].zaupanje} · stran {d.ocr_polja[p].stran||"?"}</p>}</div>))}
+                      <input className={inp} value={String(get(d, p))} disabled={locked||busy} onChange={e => {setDirty(true);setPrev(null);setSel({ ...sel, data: set(sel.data, p, e.target.value) });}} />{d.ocr_polja?.[p]&&<p className="text-xs text-slate-500">AI ocena: {d.ocr_polja[p].zaupanje} · stran {d.ocr_polja[p].stran||"?"}</p>}</div>))}
                 </div>
                 </div>
                 <div className="grid gap-3 rounded-2xl bg-slate-50 p-4 dark:bg-slate-800/50 sm:grid-cols-3">
                   {AMOUNTS.map(([p, l]) => (
                     <div key={p}><label className={lbl}>{l}</label>
-                      <input className={`${inp} font-semibold tabular-nums`} value={String(get(d, p))} disabled={locked} onChange={e => {setPrev(null);setSel({ ...sel, data: set(sel.data, p, e.target.value) });}} /></div>))}
+                      <input className={`${inp} font-semibold tabular-nums`} value={String(get(d, p))} disabled={locked||busy} onChange={e => {setDirty(true);setPrev(null);setSel({ ...sel, data: set(sel.data, p, e.target.value) });}} /></div>))}
                 </div>
-                {[["ddv_razclenitev",["stopnja","osnova","ddv"]],["postavke",["opis","kolicina","cena","znesek","ddv_stopnja"]]].map(([key,fields])=>{const k=key as string;const fs=fields as string[];return <div key={k} className="space-y-2"><h3 className="font-bold">{k==="postavke"?"Postavke računa":"Razčlenitev DDV"}</h3>{(d[k]||[]).map((r:any,n:number)=><div key={n} className="grid sm:grid-cols-2 gap-2 border rounded-xl p-2">{fs.map(f=><label key={f} className="text-xs">{f}<input className={inp} disabled={locked} value={r[f]??""} onChange={e=>{const a=structuredClone(d[k]);a[n][f]=e.target.value;setSel({...sel,data:{...d,[k]:a}});setPrev(null);}}/></label>)}{!locked&&<button className={btnS} onClick={()=>{setSel({...sel,data:{...d,[k]:d[k].filter((_:any,j:number)=>j!==n)}});setPrev(null);}}>Odstrani vrstico</button>}</div>)}{!locked&&<button className={btnS} onClick={()=>{setSel({...sel,data:{...d,[k]:[...(d[k]||[]),{}]}});setPrev(null);}}>Dodaj vrstico</button>}</div>;})}
+                {[["ddv_razclenitev",["stopnja","osnova","ddv"]],["postavke",["opis","kolicina","cena","znesek","ddv_stopnja"]]].map(([key,fields])=>{const k=key as string;const fs=fields as string[];return <div key={k} className="space-y-2"><h3 className="font-bold">{k==="postavke"?"Postavke računa":"Razčlenitev DDV"}</h3>{(d[k]||[]).map((r:any,n:number)=><div key={n} className="grid sm:grid-cols-2 gap-2 border rounded-xl p-2">{fs.map(f=><label key={f} className="text-xs">{f}<input className={inp} disabled={locked||busy} value={r[f]??""} onChange={e=>{const a=structuredClone(d[k]);a[n][f]=e.target.value;setDirty(true);setSel({...sel,data:{...d,[k]:a}});setPrev(null);}}/></label>)}{!locked&&<button className={btnS} onClick={()=>{setDirty(true);setSel({...sel,data:{...d,[k]:d[k].filter((_:any,j:number)=>j!==n)}});setPrev(null);}}>Odstrani vrstico</button>}</div>)}{!locked&&<button className={btnS} onClick={()=>{setDirty(true);setSel({...sel,data:{...d,[k]:[...(d[k]||[]),{}]}});setPrev(null);}}>Dodaj vrstico</button>}</div>;})}
                 <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-                  <button className={btnS} disabled={locked} onClick={() => save(false).catch(e => setMsg(e.message))}><Ico n="save" c="w-4 h-4" />Shrani</button>
+                  <button className={btnS} disabled={locked||busy} onClick={() => save(false).catch(e => setMsg(e.message))}><Ico n="save" c="w-4 h-4" />Shrani</button>
                   {!locked && canApprove && <button className={btnP} disabled={busy} onClick={openPreview}><Ico n="send" c="w-4 h-4" />Pregled pred prenosom v Minimax</button>}
                   {!locked&&<button className={btnS} disabled={busy} onClick={()=>{if(window.confirm("Ponovni OCR prepiše trenutne podatke. Nadaljujem?"))invoiceAction("retry");}}>Ponovni OCR</button>}
                   {!locked&&canApprove&&<button className={btnS} onClick={()=>{if(window.confirm("Potrjujem pregled originala, podatkov in opozoril."))save(true).catch(e=>setMsg(e.message));}}>Potrdi račun</button>}

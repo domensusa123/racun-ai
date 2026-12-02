@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, LargeBinary, String, create_engine, func
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, create_engine, func
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 SECRET = os.environ["JWT_SECRET"]            # obvezno; brez tega se strežnik ne zažene
@@ -41,6 +41,35 @@ class Invoice(Base):
     status = Column(String, default="pregled")
     created = Column(DateTime, default=datetime.utcnow)
 
+
+class Push(Base):                       # vsak poskus prenosa računa v Minimax
+    __tablename__ = "minimax_pushes"
+    id = Column(Integer, primary_key=True)
+    invoice_id = Column(Integer, index=True)
+    user_id = Column(Integer, index=True)
+    status = Column(String)             # ok | error
+    kind = Column(String)
+    minimax_id, customer_id = Column(String), Column(String)
+    error = Column(Text)
+    created = Column(DateTime, default=datetime.utcnow)
+
+
+class ApiLog(Base):                     # beleženje vseh Minimax API klicev (brez gesel in vsebine prilog)
+    __tablename__ = "minimax_log"
+    id = Column(Integer, primary_key=True)
+    push_id, user_id = Column(Integer), Column(Integer)
+    method, url = Column(String), Column(String)
+    status_code = Column(Integer)
+    request, response = Column(Text), Column(Text)
+    created = Column(DateTime, default=datetime.utcnow)
+
+
+class DocHash(Base):                    # prepoznavanje že obdelanih dokumentov
+    __tablename__ = "doc_hashes"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, index=True)
+    sha = Column(String, index=True)
+    invoice_id = Column(Integer)
 
 Base.metadata.create_all(engine)
 app = FastAPI(title="Račun AI")
@@ -197,9 +226,23 @@ def build_xml(d):
 
 
 # ---------- računi ----------
-def out(i):
-    return {"id": i.id, "filename": i.filename, "status": i.status, "warnings": i.warnings,
-            "created": i.created.isoformat(), "data": i.data}
+def kind_of(d):
+    """Prejeti / izdani račun glede na davčno številko organizacije (MINIMAX_OWN_TAX_NUMBER)."""
+    ownt = re.sub(r"\D", "", os.environ.get("MINIMAX_OWN_TAX_NUMBER", ""))[-8:]
+    t = lambda p: re.sub(r"\D", "", str((d.get(p) or {}).get("davcna_stevilka") or ""))[-8:]
+    if not ownt:
+        return "prejeti"
+    return "izdani" if t("dobavitelj") == ownt else "prejeti" if t("kupec") == ownt else "neznan"
+
+
+def out(i, s=None):
+    last = s.query(Push).filter_by(invoice_id=i.id).order_by(Push.id.desc()).first() if s else None
+    stanje = ("Knjižen" if last and last.status == "ok" else "Napaka" if last else
+              "Pripravljen za knjiženje" if i.status == "potrjen" else "Čaka na pregled")
+    return {"id": i.id, "filename": i.filename, "status": i.status, "warnings": i.warnings, "data": i.data,
+            "created": i.created.isoformat(), "vrsta": kind_of(i.data or {}), "stanje": stanje,
+            "napaka": last.error if last and last.status == "error" else None,
+            "minimax_id": last.minimax_id if last and last.status == "ok" else None}
 
 
 def own(s, u, iid):
@@ -219,6 +262,10 @@ def upload(files: list[UploadFile] = File(...), u=Depends(me), s=Depends(db)):
     for f in files:
         b = f.file.read(MAX_BYTES + 1)
         mime = sniff(b)
+        sha = hashlib.sha256(b).hexdigest()
+        prev = s.query(DocHash).filter_by(user_id=u.id, sha=sha).first()
+        if prev and s.get(Invoice, prev.invoice_id):
+            res.append({"filename": f.filename, "error": f"Ta dokument je že obdelan (račun št. {prev.invoice_id})."}); continue
         if len(b) > MAX_BYTES or not mime:
             res.append({"filename": f.filename, "error": "Nepodprta ali prevelika datoteka (PDF, JPG, PNG, WEBP do 10 MB)."}); continue
         try:
@@ -227,13 +274,14 @@ def upload(files: list[UploadFile] = File(...), u=Depends(me), s=Depends(db)):
             res.append({"filename": f.filename, "error": f"Obdelava ni uspela: {getattr(e, 'detail', e)}"}); continue
         i = Invoice(user_id=u.id, filename=os.path.basename(f.filename or "racun")[:200], mime=mime, file=b, data=d, warnings=validate(d))
         s.add(i); s.commit(); s.refresh(i)
-        res.append(out(i))
+        s.add(DocHash(user_id=u.id, sha=sha, invoice_id=i.id)); s.commit()
+        res.append(out(i, s))
     return res
 
 
 @app.get("/api/invoices")
 def list_(u=Depends(me), s=Depends(db)):
-    return [out(i) for i in s.query(Invoice).filter_by(user_id=u.id).order_by(Invoice.id.desc()).limit(200)]
+    return [out(i, s) for i in s.query(Invoice).filter_by(user_id=u.id).order_by(Invoice.id.desc()).limit(200)]
 
 
 class Upd(BaseModel):
@@ -247,7 +295,7 @@ def update(iid: int, b: Upd, u=Depends(me), s=Depends(db)):
     i.data, i.warnings = b.data, validate(b.data)
     i.status = "potrjen" if b.confirm else "pregled"
     s.commit()
-    return out(i)
+    return out(i, s)
 
 
 @app.delete("/api/invoices/{iid}")
@@ -256,18 +304,152 @@ def delete(iid: int, u=Depends(me), s=Depends(db)):
     return {"ok": True}
 
 
+def _client(s, u, ctx):
+    def log(**k):
+        s.add(ApiLog(user_id=u.id, push_id=ctx.get("push"), **k))
+    return minimax.Client(log=log)
+
+
+def _key(d):
+    return (re.sub(r"\D", "", str((d.get("dobavitelj") or {}).get("davcna_stevilka") or ""))[-8:],
+            str(d.get("stevilka_racuna") or "").strip().lower())
+
+
+def _local_dup(s, u, i):
+    k = _key(i.data or {})
+    if not k[1]:
+        return None
+    for p in s.query(Push).filter_by(user_id=u.id, status="ok").all():
+        j = s.get(Invoice, p.invoice_id)
+        if j and j.id != i.id and _key(j.data or {}) == k:
+            return j.id
+
+
+def _find_partner(c, d):
+    dob = d.get("dobavitelj") or {}
+    return c.find_customer(tax=dob.get("davcna_stevilka"), reg=dob.get("maticna_stevilka"),
+                           name=dob.get("naziv"), postal=dob.get("posta"))
+
+
+@app.get("/api/minimax/status")
+def mm_status(u=Depends(me), s=Depends(db)):
+    if not minimax.has_credentials():
+        return {"nastavljeno": False, "povezano": False, "sporocilo": "Poverilnice za Minimax še niso vnesene na strežniku."}
+    try:
+        st = _client(s, u, {}).status(); s.commit()
+        msg = None if minimax.configured() else "Povezava deluje. Na strežniku vpiši še MINIMAX_ORG_ID (izberi s seznama spodaj)."
+        return {"nastavljeno": minimax.configured(), "povezano": True, "sporocilo": msg, **st}
+    except Exception as e:
+        s.commit()
+        return {"nastavljeno": True, "povezano": False, "sporocilo": str(e)}
+
+
+@app.get("/api/minimax/stats")
+def mm_stats(u=Depends(me), s=Depends(db)):
+    invs = s.query(Invoice).filter_by(user_id=u.id).all()
+    o = [out(i, s) for i in invs]
+    n = lambda f: sum(1 for x in o if f(x))
+    return {"prepoznani": len(o), "prejeti": n(lambda x: x["vrsta"] == "prejeti"), "izdani": n(lambda x: x["vrsta"] == "izdani"),
+            "knjizeni": n(lambda x: x["stanje"] == "Knjižen"), "cakajo": n(lambda x: x["stanje"] in ("Čaka na pregled", "Pripravljen za knjiženje")),
+            "neuspesni": n(lambda x: x["stanje"] == "Napaka")}
+
+
+@app.get("/api/minimax/history")
+def mm_history(u=Depends(me), s=Depends(db)):
+    rows = s.query(Push).filter_by(user_id=u.id).order_by(Push.id.desc()).limit(200).all()
+    names = {i.id: i.filename for i in s.query(Invoice).filter(Invoice.id.in_([r.invoice_id for r in rows] or [0]))}
+    return [{"id": r.id, "racun": names.get(r.invoice_id, "(izbrisan)"), "invoice_id": r.invoice_id, "status": r.status,
+             "minimax_id": r.minimax_id, "napaka": r.error, "cas": r.created.isoformat()} for r in rows]
+
+
+@app.post("/api/invoices/{iid}/minimax/preview")
+def mm_preview(iid: int, u=Depends(me), s=Depends(db)):
+    i = own(s, u, iid); d = i.data or {}
+    r = {"vrsta": kind_of(d), "opozorila": [], "stranka": None, "podvojen": None, "povezano": minimax.configured()}
+    if not minimax.configured():
+        r["opozorila"].append("Povezava z Minimaxom ni nastavljena."); return r
+    if r["vrsta"] == "izdani":
+        r["opozorila"].append("Izdani računi se prek API-ja še ne prenašajo. Uporabi izvoz XML."); return r
+    if r["vrsta"] == "neznan":
+        r["opozorila"].append("Ne morem določiti, ali je račun prejeti ali izdani (preveri podatke o kupcu)."); return r
+    other = _local_dup(s, u, i)
+    if other:
+        r["podvojen"] = f"Račun z isto številko in dobaviteljem je že knjižen (račun št. {other})."
+    ctx = {}
+    try:
+        c = _client(s, u, ctx)
+        m = _find_partner(c, d)
+        r["stranka"] = m
+        if m["customer"] and not r["podvojen"]:
+            dup = c.find_duplicate(m["customer"]["CustomerId"], d.get("stevilka_racuna"))
+            if dup:
+                r["podvojen"] = "Račun s to številko že obstaja v Minimaxu."
+            elif dup is None:
+                r["opozorila"].append("Podvojenosti v Minimaxu ni bilo mogoče preveriti.")
+        r["akcija"] = ("Ustvari osnutek prejetega računa pri obstoječi stranki in pripni dokument." if m["customer"] else
+                       "Stranke ni v Minimaxu: ustvari novo stranko (po davčni številki) ali izberi obstoječo.")
+    except minimax.MinimaxError as e:
+        r["opozorila"].append(str(e))
+    s.commit()
+    return r
+
+
+class PushIn(BaseModel):
+    customer_id: int | None = None
+    create_partner: bool = False
+
+
 @app.post("/api/invoices/{iid}/minimax")
-def to_minimax(iid: int, u=Depends(me), s=Depends(db)):
-    i = own(s, u, iid)
+def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
+    i = own(s, u, iid); d = i.data or {}
     if not minimax.configured():
         raise HTTPException(400, "Povezava z Minimaxom še ni nastavljena na strežniku.")
     if i.status != "potrjen":
         raise HTTPException(400, "Račun najprej potrdi.")
+    if kind_of(d) != "prejeti":
+        raise HTTPException(400, "Prenašajo se samo prejeti računi.")
+    if s.query(Push).filter_by(invoice_id=i.id, status="ok").first():
+        raise HTTPException(409, "Ta račun je že knjižen v Minimax.")
+    other = _local_dup(s, u, i)
+    if other:
+        return {"ok": False, "koda": "podvojen", "sporocilo": f"Račun z isto številko in dobaviteljem je že knjižen (račun št. {other})."}
+    ctx = {}
+    c = _client(s, u, ctx)
+    push = None
     try:
-        res = minimax.post_received_invoice(minimax.to_payload(i.data))
-    except Exception as e:
+        cust = b.customer_id
+        if not cust:
+            m = _find_partner(c, d)
+            if m["match"]:
+                cust = m["customer"]["CustomerId"]
+            elif b.create_partner:
+                tax = (d.get("dobavitelj") or {}).get("davcna_stevilka")
+                if not tax:
+                    raise minimax.MinimaxError("Za samodejno ustvarjanje stranke je potrebna davčna številka.")
+                cust = c.create_customer_by_tax(tax)
+            else:
+                s.commit()
+                return {"ok": False, "koda": "stranka_ni", "sporocilo": "Stranke ni v Minimaxu.", "kandidati": m["kandidati"]}
+        dup = c.find_duplicate(cust, d.get("stevilka_racuna"))
+        if dup:
+            s.commit()
+            return {"ok": False, "koda": "podvojen", "sporocilo": "Račun s to številko že obstaja v Minimaxu."}
+        push = Push(invoice_id=i.id, user_id=u.id, status="error", kind="prejeti", customer_id=str(cust))
+        s.add(push); s.flush(); ctx["push"] = push.id
+        cur = c.currency_id((d.get("valuta") or "EUR").upper())
+        mid = c.create_received_invoice(minimax.to_payload(d, cust, cur))
+        push.minimax_id, push.status = str(mid), "ok"
+        try:
+            c.add_attachment(mid, i.file, i.filename, i.mime)
+        except minimax.MinimaxError as e:
+            push.error = f"Račun je ustvarjen, priponka ni uspela: {e}"[:900]
+        s.commit()
+        return {"ok": True, "minimax_id": mid, "sporocilo": push.error or "Osnutek računa je ustvarjen v Minimaxu. Vrstice in konte dopolni tam."}
+    except minimax.MinimaxError as e:
+        if push:
+            push.error = str(e)[:900]
+        s.commit()
         raise HTTPException(502, f"Pošiljanje v Minimax ni uspelo: {e}")
-    return {"ok": True, "odgovor": res}
 
 
 @app.get("/api/invoices/{iid}/export")

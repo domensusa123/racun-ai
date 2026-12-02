@@ -3,7 +3,7 @@ services:
     name: racun-ai
     runtime: docker
     plan: free
-    healthCheckPath: /api/invoices
+    healthCheckPath: /
     envVars:
       - key: ANTHROPIC_API_KEY
         sync: false

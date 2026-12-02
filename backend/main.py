@@ -4,6 +4,8 @@ from decimal import Decimal, InvalidOperation
 from xml.etree import ElementTree as ET
 
 import anthropic, jwt
+import eslog
+import minimax
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -130,7 +132,7 @@ def extract(data: bytes, mime: str) -> dict:
     _client = _client or anthropic.Anthropic()   # ključ iz okolja ANTHROPIC_API_KEY
     kind = "document" if mime == "application/pdf" else "image"
     block = {"type": kind, "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(data).decode()}}
-    msgs = [{"role": "user", "content": [block, {"type": "text", "text": PROMPT}]}]
+    msgs = [{"role": "user", "content": [block, {"type": "text", "text": PROMPT + eslog.PROMPT_EXTRA}]}]
     for _ in range(3):                            # popravljanje neveljavnih odgovorov
         r = _client.messages.create(model=MODEL, max_tokens=3000, messages=msgs)
         text = "".join(b.text for b in r.content if b.type == "text")
@@ -254,6 +256,20 @@ def delete(iid: int, u=Depends(me), s=Depends(db)):
     return {"ok": True}
 
 
+@app.post("/api/invoices/{iid}/minimax")
+def to_minimax(iid: int, u=Depends(me), s=Depends(db)):
+    i = own(s, u, iid)
+    if not minimax.configured():
+        raise HTTPException(400, "Povezava z Minimaxom še ni nastavljena na strežniku.")
+    if i.status != "potrjen":
+        raise HTTPException(400, "Račun najprej potrdi.")
+    try:
+        res = minimax.post_received_invoice(minimax.to_payload(i.data))
+    except Exception as e:
+        raise HTTPException(502, f"Pošiljanje v Minimax ni uspelo: {e}")
+    return {"ok": True, "odgovor": res}
+
+
 @app.get("/api/invoices/{iid}/export")
 def export(iid: int, u=Depends(me), s=Depends(db)):
     i = own(s, u, iid)
@@ -261,7 +277,7 @@ def export(iid: int, u=Depends(me), s=Depends(db)):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(i.filename, i.file)
-        z.writestr(base + ".xml", build_xml(i.data))
+        z.writestr(base + ".xml", eslog.build_xml(i.data))
         z.writestr(base + ".json", json.dumps(i.data, ensure_ascii=False, indent=2))
     return Response(buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{base}_minimax.zip"'})

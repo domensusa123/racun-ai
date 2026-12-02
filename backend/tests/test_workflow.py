@@ -52,7 +52,29 @@ class Workflow(unittest.TestCase):
         with legacy.connect() as conn:
             self.assertEqual(conn.execute(text('SELECT filename FROM invoices WHERE id=9')).scalar(),'old.pdf')
             self.assertEqual(conn.execute(text('SELECT role FROM users WHERE id=1')).scalar(),'racunovodja')
+            self.assertEqual(conn.execute(text('SELECT display_name FROM users WHERE id=1')).scalar(),'')
             self.assertIn('client_id',{c['name'] for c in inspect(conn).get_columns('invoices')})
+    def test_employee_display_names(self):
+        rows=self.c.get('/api/employees',headers=self.a).json()
+        admin=next(x for x in rows if x['email']=='admin@example.test')
+        path=f"/api/employees/{admin['id']}/name"
+        self.assertEqual(self.c.put(path,headers=self.headers['reader'],json={'display_name':'Fake'}).status_code,403)
+        self.assertEqual(self.c.put(path,headers=self.a,json={'display_name':'  Maja  Novak  '}).status_code,200)
+        self.assertEqual(self.c.get('/api/me',headers=self.a).json()['display_name'],'Maja Novak')
+        self.assertEqual(self.c.get('/api/audit',headers=self.a).json()[0]['user_name'],'Maja Novak')
+        with patch.object(main,'extract',return_value=D.copy()):
+            r=self.c.post('/api/invoices',headers=self.a,files={'files':('names.pdf',b'%PDF-names','application/pdf')},data={'client_id':self.cid})
+        self.assertEqual(r.json()[0]['user_name'],'Maja Novak')
+    def test_own_display_name(self):
+        h=self.headers['reader']
+        self.assertEqual(self.c.put('/api/me/name',headers=h,json={'display_name':'   '}).status_code,400)
+        self.assertEqual(self.c.put('/api/me/name',json={'display_name':'Mirko'}).status_code,401)
+        r=self.c.put('/api/me/name',headers=h,json={'display_name':'  Mirko  Novak  '})
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(r.json()['display_name'],'Mirko Novak')
+        self.assertEqual(r.json()['role'],'pregledovalec')
+        self.assertEqual(self.c.get('/api/me',headers=h).json()['display_name'],'Mirko Novak')
+        self.assertNotEqual(self.c.get('/api/me',headers=self.a).json()['display_name'],'Mirko Novak')
     def test_validation(self):
         self.assertTrue(iban_ok('GB82 WEST 1234 5698 7654 32'))
         self.assertFalse(iban_ok('GB82 WEST 1234 5698 7654 33'))

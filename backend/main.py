@@ -31,6 +31,7 @@ class User(Base):
     id = Column(Integer, primary_key=True)
     email = Column(String, unique=True, index=True)
     pw = Column(String)
+    display_name = Column(String(120), default="", nullable=False)
     role = Column(String, default="racunovodja")
     active = Column(Boolean, default=True)
     session_version = Column(Integer, default=0)
@@ -109,7 +110,7 @@ class Audit(Base):
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
     Base.metadata.create_all(engine)
-    additions = {"users": {"role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL"},
+    additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL"},
                  "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
@@ -304,7 +305,8 @@ def out(i, s):
     last = s.query(Push).filter_by(invoice_id=i.id).order_by(Push.id.desc()).first()
     stanje = {"arhiviran":"Arhiviran","ocr_napaka":"Napaka OCR","obdelava":"V obdelavi"}.get(i.status)
     stanje = stanje or ("Osnutek v Minimaxu" if last and last.status == "ok" else "Preveri prenos" if last and last.status in ("pending","unknown") else "Napaka" if last else "Pripravljen za prenos" if i.status == "potrjen" else "Čaka na pregled")
-    return {"id":i.id,"filename":i.filename,"mime":i.mime,"status":i.status,"warnings":i.warnings or [],"data":i.data or {},"created":i.created.isoformat(),"vrsta":kind_of(i.data or {},company_for(s,i)),"stanje":stanje,"client_id":i.client_id,"user_id":i.user_id,"revision":i.revision,"napaka":last.error if last else None,"minimax_id":last.minimax_id if last and last.status == "ok" else None}
+    owner = s.get(User, i.user_id) if i.user_id is not None else None
+    return {"user_name": owner.display_name if owner else "", "id":i.id,"filename":i.filename,"mime":i.mime,"status":i.status,"warnings":i.warnings or [],"data":i.data or {},"created":i.created.isoformat(),"vrsta":kind_of(i.data or {},company_for(s,i)),"stanje":stanje,"client_id":i.client_id,"user_id":i.user_id,"revision":i.revision,"napaka":last.error if last else None,"minimax_id":last.minimax_id if last and last.status == "ok" else None}
 
 
 def own(s,u,iid):
@@ -597,7 +599,7 @@ def export(iid: int, u=Depends(me), s=Depends(db)):
 
 @app.get("/api/me")
 def profile(u=Depends(me)):
-    return {"id":u.id,"email":u.email,"role":u.role}
+    return {"id":u.id,"email":u.email,"role":u.role,"display_name":u.display_name}
 
 
 class CompanyIn(BaseModel):
@@ -644,6 +646,7 @@ def edit_company(cid:int,b:CompanyIn,u=Depends(me),s=Depends(db)):
 
 class EmployeeIn(BaseModel):
     email:str
+    display_name:str|None=Field(default=None,max_length=120)
     password:str=Field(default="",max_length=256)
     role:str="zaposleni"
     active:bool=True
@@ -653,7 +656,7 @@ class EmployeeIn(BaseModel):
 @app.get("/api/employees")
 def employees(u=Depends(me),s=Depends(db)):
     require(u)
-    return [{"id":x.id,"email":x.email,"role":x.role,"active":x.active,"clients":allowed_ids(s,x)} for x in s.query(User).order_by(User.email)]
+    return [{"id":x.id,"email":x.email,"display_name":x.display_name,"role":x.role,"active":x.active,"clients":allowed_ids(s,x)} for x in s.query(User).order_by(User.email)]
 
 
 def save_employee(b,s,u,target=None):
@@ -667,6 +670,10 @@ def save_employee(b,s,u,target=None):
     if not target: target=User(email=e,pw=hpw(b.password)); s.add(target); s.flush()
     target.email=e; target.role=b.role; target.active=b.active; target.session_version=(target.session_version or 0)+1
     if b.password: target.pw=hpw(b.password)
+    if b.display_name is not None:
+        old_name=target.display_name
+        target.display_name=clean_display_name(b.display_name)
+        if old_name!=target.display_name: audit(s,u,"ime_zaposlenega_spremenjeno",details={"user_id":target.id,"prej":old_name,"potem":target.display_name})
     s.query(Assignment).filter_by(user_id=target.id).delete()
     for cid in set(b.clients): s.add(Assignment(user_id=target.id,client_id=cid))
     audit(s,u,"zaposleni_shranjen",details={"user_id":target.id}); s.commit(); return {"ok":True}
@@ -684,11 +691,47 @@ def edit_employee(uid:int,b:EmployeeIn,u=Depends(me),s=Depends(db)):
     return save_employee(b,s,u,target)
 
 
+def clean_display_name(value):
+    value = " ".join(value.split())
+    if any(ord(c)<32 or ord(c)==127 for c in value): raise HTTPException(400,"Neveljavno ime.")
+    return value
+
+
+class EmployeeName(BaseModel):
+    display_name:str=Field(max_length=120)
+
+
+@app.put("/api/me/name")
+def set_own_display_name(b:EmployeeName,u=Depends(me),s=Depends(db)):
+    name=clean_display_name(b.display_name)
+    if not name: raise HTTPException(400,"Vnesi svoje prikazno ime.")
+    old=u.display_name
+    u.display_name=name
+    if old!=name:
+        audit(s,u,"lastno_ime_spremenjeno",details={"prej":old,"potem":name})
+    s.commit()
+    return profile(u)
+
+
+@app.put("/api/employees/{uid}/name")
+def edit_employee_name(uid:int,b:EmployeeName,u=Depends(me),s=Depends(db)):
+    require(u)
+    target=s.get(User,uid)
+    if not target: raise HTTPException(404,"Uporabnik ne obstaja.")
+    old=target.display_name
+    target.display_name=clean_display_name(b.display_name)
+    audit(s,u,"ime_zaposlenega_spremenjeno",details={"user_id":uid,"prej":old,"potem":target.display_name})
+    s.commit()
+    return {"id":uid,"display_name":target.display_name}
+
+
 @app.get("/api/audit")
 def audit_list(u=Depends(me),s=Depends(db)):
     q=s.query(Audit)
     if u.role!="admin": q=q.filter(Audit.invoice_id.in_(visible(s,u).with_entities(Invoice.id)))
-    return [{"id":a.id,"user_id":a.user_id,"invoice_id":a.invoice_id,"action":a.action,"details":a.details,"created":a.created.isoformat()} for a in q.order_by(Audit.id.desc()).limit(500)]
+    rows=q.order_by(Audit.id.desc()).limit(500).all()
+    names={x.id:x.display_name for x in s.query(User).filter(User.id.in_({a.user_id for a in rows if a.user_id is not None}))}
+    return [{"id":a.id,"user_id":a.user_id,"user_name":names.get(a.user_id,""),"invoice_id":a.invoice_id,"action":a.action,"details":a.details,"created":a.created.isoformat()} for a in rows]
 
 
 @app.get("/api/dashboard")

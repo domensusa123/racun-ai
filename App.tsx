@@ -59,7 +59,7 @@ const Logo = () => (
   </div>
 );
 const Footer = () => (
-  <footer className="py-6 text-center text-xs text-slate-500 dark:text-slate-500">Program je v lasti osebe po imenu Domen Suša · © {new Date().getFullYear()}</footer>
+  <footer className="py-6 text-center text-xs text-slate-500 dark:text-slate-500">Program je v lasti družbe Računovodski servis Domen © 2026</footer>
 );
 const Banner = ({ msg, onClose }: { msg: string; onClose: () => void }) => {
   const ok = msg.startsWith("✔");
@@ -160,7 +160,7 @@ export default function App() {
                 <li key={t} className="flex items-center gap-3"><span className="grid h-6 w-6 place-items-center rounded-full bg-white/15"><Ico n="check" c="w-3.5 h-3.5" /></span>{t}</li>))}
             </ul>
           </div>
-          <p className="text-xs text-blue-200/80">Program je v lasti osebe po imenu Domen Suša · © {new Date().getFullYear()}</p>
+          <p className="text-xs text-blue-200/80">Program je v lasti družbe Računovodski servis Domen © 2026</p>
         </aside>
         <main className="flex items-center justify-center p-6">
           <div className="w-full max-w-sm space-y-5">

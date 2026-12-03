@@ -1,5 +1,14 @@
 import { useEffect, useState, useRef } from "react";
 
+const MAX_BATCH = 50;
+type UploadItem = {
+  file: File;
+  client: string;
+  state: "waiting" | "reading" | "done" | "failed";
+  error?: string;
+  saved?: Inv;
+};
+
 type Inv = { id: number; revision: number; client_id: number | null; user_id: number; user_name?: string; created: string; mime: string; filename: string; status: string; stanje: string; vrsta: string; data: any; warnings: string[]; napaka?: string | null; minimax_id?: string | null };
 
 const ICON: Record<string, string> = {
@@ -79,6 +88,9 @@ export default function App() {
   const [list, setList] = useState<Inv[]>([]);
   const [sel, setSel] = useState<Inv | null>(null);
   const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false); const [over, setOver] = useState(false);
+  const [batch, setBatch] = useState<UploadItem[]>([]);
+  const batchGeneration = useRef(0);
+  const processing = useRef(false);
   const [em, setEm] = useState(""); const [pw, setPw] = useState(""); const [code, setCode] = useState("");
   const [prev, setPrev] = useState<any>(null);
   const [choice, setChoice] = useState<{ create: boolean; id: number | null }>({ create: false, id: null });
@@ -113,7 +125,7 @@ export default function App() {
   const canEdit = canApprove || profile?.role === "zaposleni";
 
 
-  const logout = () => { localStorage.removeItem("tok"); setTok(null); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setTab("dashboard"); };
+  const logout = () => { batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setTab("dashboard"); };
   const api = async (path: string, opt: RequestInit = {}) => {
     const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), ...(tok ? { Authorization: "Bearer " + tok } : {}) } });
     if (r.status === 401 && tok && localStorage.getItem("tok")===tok) logout();
@@ -195,16 +207,65 @@ export default function App() {
       localStorage.setItem("tok", j.token); setTok(j.token); setMsg("");
     } catch (e: any) { setMsg(e.message); }
   };
-  const upload = async (files: FileList | null) => {
-    if (!files?.length || !canEdit) return; setBusy(true); setMsg("");
-    const fd = new FormData(); if(clientId)fd.append("client_id",clientId); Array.from(files).forEach(f => fd.append("files", f));
+  const processBatch = async (items: UploadItem[], indexes: number[]) => {
+    if (processing.current || !canEdit) return;
+    processing.current = true;
+    const generation = ++batchGeneration.current;
+    const active = () => generation === batchGeneration.current && localStorage.getItem("tok") === tok;
+    setBatch(items);
+    setMsg("");
+    const update = (index: number, patch: Partial<UploadItem>) => {
+      setBatch(rows => rows.map((row, i) => i === index ? { ...row, ...patch } : row));
+    };
     try {
-      const res: any[] = await (await api("/invoices", { method: "POST", body: fd })).json();
-      const errs = res.filter(r => r.error).map(r => `${r.filename}: ${r.error}`);
-      if (errs.length) setMsg(errs.join("\n"));
-      await load(); const ok = res.find(r => !r.error); if (ok) { setSel(ok); setPrev(null); setDirty(false); }
-    } catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
+      for (const index of indexes) {
+        if (!active()) break;
+        const item = items[index];
+        update(index, { state: "reading", error: undefined });
+        try {
+          let invoice: Inv;
+          if (item.saved) {
+            const path = `/invoices/${item.saved.id}/retry?revision=${item.saved.revision}`;
+            invoice = await (await api(path, { method: "POST" })).json();
+          } else {
+            const body = new FormData();
+            if (item.client) body.append("client_id", item.client);
+            body.append("files", item.file);
+            const [result] = await (await api("/invoices", { method: "POST", body })).json();
+            if (result.error) throw new Error(result.error);
+            invoice = result;
+          }
+          if (!active()) break;
+          syncGeneration.current++;
+          setList(rows => {
+            const existing = rows.find(row => row.id === invoice.id);
+            if (existing && existing.revision > invoice.revision) return rows;
+            return [invoice, ...rows.filter(row => row.id !== invoice.id)].sort((a,b) => b.id - a.id);
+          });
+          if (invoice.status === "ocr_napaka") {
+            update(index, { state: "failed", saved: invoice, error: invoice.warnings.join(" ") || "Branje ni uspelo." });
+          } else {
+            update(index, { state: "done", saved: invoice });
+            setSel(current => current ?? invoice);
+          }
+        } catch (error) {
+          if (active()) update(index, { state: "failed", error: error instanceof Error ? error.message : "Nalaganje ni uspelo." });
+        }
+      }
+    } finally {
+      if (generation === batchGeneration.current) processing.current = false;
+    }
   };
+  const upload = (files: FileList | null) => {
+    if (!files?.length || processing.current || !canEdit) return;
+    if (files.length > MAX_BATCH) {
+      setMsg(`Izberite največ ${MAX_BATCH} datotek naenkrat.`);
+      return;
+    }
+    const items: UploadItem[] = Array.from(files, file => ({ file, client: clientId, state: "waiting" }));
+    return processBatch(items, items.map((_, index) => index));
+  };
+  const batchActive = batch.some(item => item.state === "waiting" || item.state === "reading");
   const save = async (confirmIt: boolean) => {
     if (!sel) return null;
     const u = await (await jpost(`/invoices/${sel.id}`, { data: sel.data, confirm: confirmIt, revision: sel.revision, acknowledge: confirmIt }, "PUT")).json();
@@ -369,12 +430,20 @@ export default function App() {
             onDrop={e => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}
             className={`${card} border-2 border-dashed p-8 text-center transition ${over ? "border-blue-500 bg-blue-50/60 dark:bg-blue-500/5" : "border-slate-300 dark:border-slate-700"}`}>
             <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300"><Ico n="upload" c="w-7 h-7" /></div>
-            <p className="mt-4 font-semibold">{busy ? "Obdelujem …" : "Povlecite račune sem ali jih izberite"}</p>
-            <p className="mt-1 text-sm text-slate-500">PDF, JPG ali PNG, do 10 MB na datoteko</p>
+            <p className="mt-4 font-semibold">{batchActive ? "Branje računov …" : "Povlecite račune sem ali jih izberite"}</p>
+            <p className="mt-1 text-sm text-slate-500">Do {MAX_BATCH} datotek naenkrat · PDF, JPG, PNG ali WEBP · do 10 MB na datoteko</p>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
-              <label className={btnP}><Ico n="file" c="w-4 h-4" />Izberi datoteke<input hidden type="file" multiple accept="application/pdf,image/*" onChange={e => upload(e.target.files)} /></label>
-              <label className={btnS}><Ico n="camera" c="w-4 h-4" />Fotografiraj<input hidden type="file" accept="image/*" capture="environment" onChange={e => upload(e.target.files)} /></label>
+              <label className={btnP}><Ico n="file" c="w-4 h-4" />Izberi datoteke<input hidden type="file" multiple accept="application/pdf,image/*" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
+              <label className={btnS}><Ico n="camera" c="w-4 h-4" />Fotografiraj<input hidden type="file" accept="image/*" capture="environment" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
             </div>
+            {batch.length > 0 && <div className="mt-4 text-sm">
+              <p role="status">Prebranih {batch.filter(item => item.state === "done").length} od {batch.length}
+                {batchActive && " · Med branjem pustite zavihek odprt."}</p>
+              {batch.map((item, index) => item.state === "failed" && <div key={index} className="mt-2">
+                <span>{item.file.name} — {item.error}</span>{" "}
+                <button className={btnS} disabled={batchActive || !canEdit} onClick={() => processBatch(batch, [index])}>Poskusi ponovno</button>
+              </div>)}
+            </div>}
           </section>
 
           <div className="grid items-start gap-6 lg:grid-cols-[16rem_1fr]">

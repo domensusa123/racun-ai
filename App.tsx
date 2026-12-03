@@ -431,7 +431,7 @@ export default function App() {
             className={`${card} border-2 border-dashed p-8 text-center transition ${over ? "border-blue-500 bg-blue-50/60 dark:bg-blue-500/5" : "border-slate-300 dark:border-slate-700"}`}>
             <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300"><Ico n="upload" c="w-7 h-7" /></div>
             <p className="mt-4 font-semibold">{batchActive ? "Branje računov …" : "Povlecite račune sem ali jih izberite"}</p>
-            <p className="mt-1 text-sm text-slate-500">Do {MAX_BATCH} datotek naenkrat · PDF, JPG, PNG ali WEBP · do 10 MB na datoteko</p>
+            <p className="mt-1 text-sm text-slate-500">Do {MAX_BATCH} datotek naenkrat · PDF, JPG, PNG ali WEBP · do 50 MB na datoteko</p>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
               <label className={btnP}><Ico n="file" c="w-4 h-4" />Izberi datoteke<input hidden type="file" multiple accept="application/pdf,image/*" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
               <label className={btnS}><Ico n="camera" c="w-4 h-4" />Fotografiraj<input hidden type="file" accept="image/*" capture="environment" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>

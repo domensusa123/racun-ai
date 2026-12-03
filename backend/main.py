@@ -18,7 +18,8 @@ from sqlalchemy.orm import declarative_base, sessionmaker, defer
 SECRET = os.environ["JWT_SECRET"]            # obvezno; brez tega se strežnik ne zažene
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
 DAILY = int(os.environ.get("MAX_PER_DAY", "200"))
-MAX_BYTES, MAX_FILES = 10 * 1024 * 1024, 10
+MAX_FILE_MB = 50
+MAX_BYTES, MAX_FILES = MAX_FILE_MB * 1024 * 1024, 10
 DB_URL = os.environ.get("DATABASE_URL", "sqlite:///./app.db")
 DB_URL = re.sub(r"^postgres(ql)?://", "postgresql+psycopg2://", DB_URL)   # Render/Heroku format
 INVITE = os.environ.get("INVITE_CODE", "")   # če je nastavljena, se lahko registrira samo, kdor jo pozna
@@ -364,7 +365,7 @@ def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(Non
         if prev and s.get(Invoice, prev.invoice_id):
             res.append({"filename": f.filename, "error": f"Ta dokument je že obdelan (račun št. {prev.invoice_id})."}); continue
         if len(b) > MAX_BYTES or not mime:
-            res.append({"filename": f.filename, "error": "Nepodprta ali prevelika datoteka (PDF, JPG, PNG, WEBP do 10 MB)."}); continue
+            res.append({"filename": f.filename, "error": f"Nepodprta ali prevelika datoteka (PDF, JPG, PNG, WEBP do {MAX_FILE_MB} MB)."}); continue
         i = Invoice(user_id=u.id,client_id=client_id,filename=os.path.basename(f.filename or "racun")[:200],mime=mime,file=b,data={},warnings=[],status="obdelava")
         s.add(i); s.flush(); s.add(DocHash(user_id=u.id,sha=sha,invoice_id=i.id)); audit(s,u,"nalozen",i); s.commit()
         try:

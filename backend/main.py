@@ -3,6 +3,7 @@ import hashlib, hmac, io, json, os, re, secrets, zipfile, base64
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from xml.etree import ElementTree as ET
+from typing import Literal
 
 import anthropic, jwt
 import eslog
@@ -10,7 +11,8 @@ import minimax
 from fastapi import Request, Form, Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from invoice_files import export_stem, companion_pdf
 from validation import validate, dec, tax_number, normalize, davcna_ok
 from sqlalchemy import inspect, text, or_, Boolean, UniqueConstraint, JSON, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, create_engine, func
 from sqlalchemy.orm import declarative_base, sessionmaker, defer
@@ -38,6 +40,7 @@ class User(Base):
     shared_access = Column(Boolean, nullable=False, default=False)
     last_login = Column(DateTime, nullable=True)
     last_seen = Column(DateTime, nullable=True)
+    preferences = Column(JSON, nullable=True)
 
 
 class Invoice(Base):
@@ -46,6 +49,7 @@ class Invoice(Base):
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
     client_id = Column(Integer, ForeignKey("clients.id"), index=True)
     revision = Column(Integer, default=0)
+    routing = Column(JSON, nullable=True)
     filename, mime = Column(String), Column(String)
     file = Column(LargeBinary)
     data, warnings = Column(JSON), Column(JSON)
@@ -113,8 +117,8 @@ class Audit(Base):
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
     Base.metadata.create_all(engine)
-    additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
-                 "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL"}}
+    additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL", "preferences": "JSON"},
+                 "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "routing": "JSON"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
         for table, columns in additions.items():
@@ -320,12 +324,43 @@ def company_for(s,i):
     return s.get(ClientCompany,i.client_id) if i.client_id else None
 
 
+def _routing_target(s, u, d):
+    """Only exact, unambiguous and permitted SI company tax matches may route."""
+    identifiers = []
+    for side in ("kupec", "dobavitelj"):
+        party = d.get(side) or {}
+        tax = party.get("davcna_stevilka")
+        vat = party.get("id_ddv")
+        # Conflicting published IDs on one party must never guess a destination.
+        if tax and vat and tax_number(tax) != tax_number(vat):
+            return None, {"status":"ambiguous", "reason":"Davčna številka in ID za DDV se ne ujemata. Preveri izvirnik."}
+        raw = tax or vat
+        if davcna_ok(raw) and (not party.get("drzava") or str(party["drzava"]).upper()=="SI" or str(raw).strip().upper().startswith("SI")):
+            identifiers.append(tax_number(raw))
+    matches = s.query(ClientCompany).filter(ClientCompany.tax.in_(set(identifiers))).all()
+    if len(matches) > 1 or (matches and len(identifiers)==2 and len(set(identifiers))==1):
+        return None, {"status":"ambiguous", "reason":"Na računu sta dve možni vlogi ali stranki. Poslovno stranko izberi ročno."}
+    company = matches[0] if matches else None
+    if not company or (not shared(u) and company.id not in allowed_ids(s,u)):
+        return None, {"status":"unmatched", "reason":"Ni enolične dodeljene stranke po veljavni davčni številki. Preveri izvirnik in dodelitev."}
+    return company.id, {"status":"automatic", "reason":"Stranka zaznana po ujemanju veljavne davčne številke na računu."}
+
+
+def _assign_detected(s,u,i):
+    if i.client_id is not None: return
+    i.client_id, i.routing = _routing_target(s,u,i.data or {})
+    if i.client_id is not None: audit(s,u,"stranka_samodejno_zaznana",i)
+
+
 def out(i, s):
     last = s.query(Push).filter_by(invoice_id=i.id).order_by(Push.id.desc()).first()
     stanje = {"arhiviran":"Arhiviran","ocr_napaka":"Napaka OCR","obdelava":"V obdelavi"}.get(i.status)
-    stanje = stanje or ("Osnutek v Minimaxu" if last and last.status == "ok" else "Preveri prenos" if last and last.status in ("pending","unknown") else "Napaka" if last else "Pripravljen za prenos" if i.status == "potrjen" else "Čaka na pregled")
+    stanje = stanje or (("V nabiralniku Minimax" if last.kind=="inbox" else "Osnutek v Minimaxu") if last and last.status == "ok" else "Preveri prenos" if last and last.status in ("pending","unknown") else "Napaka" if last else "Pripravljen za prenos" if i.status == "potrjen" else "Čaka na pregled")
+    company = company_for(s,i)
+    routing = {**(i.routing or {"status":"legacy" if company else "pending","reason":"Stranka je bila dodeljena pred samodejno zaznavo." if company else "Poslovna stranka še ni določena."}),
+               "company_id": i.client_id, "company_name": company.name if company else None}
     owner = s.get(User, i.user_id) if i.user_id is not None else None
-    return {"user_name": owner.display_name if owner else "", "id":i.id,"filename":i.filename,"mime":i.mime,"status":i.status,"warnings":i.warnings or [],"data":i.data or {},"created":i.created.isoformat(),"vrsta":kind_of(i.data or {},company_for(s,i)),"stanje":stanje,"client_id":i.client_id,"user_id":i.user_id,"revision":i.revision,"napaka":last.error if last else None,"minimax_id":last.minimax_id if last and last.status == "ok" else None}
+    return {"user_name": owner.display_name if owner else "", "id":i.id,"filename":i.filename,"mime":i.mime,"status":i.status,"warnings":i.warnings or [],"data":i.data or {},"created":i.created.isoformat(),"vrsta":kind_of(i.data or {},company),"routing":routing,"stanje":stanje,"client_id":i.client_id,"user_id":i.user_id,"revision":i.revision,"napaka":last.error if last else None,"minimax_id":last.minimax_id if last and last.status == "ok" else None}
 
 
 def own(s,u,iid):
@@ -350,7 +385,6 @@ def editable(s,i):
 def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(None), u=Depends(me), s=Depends(db)):
     require(u,"racunovodja","zaposleni")
     if client_id is not None: can_client(s,u,client_id)
-    if client_id is None and u.role == "zaposleni" and not shared(u): raise HTTPException(400,"Najprej izberi dodeljeno poslovno stranko.")
     if len(files) > MAX_FILES: raise HTTPException(400, f"Največ {MAX_FILES} datotek naenkrat.")
     start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     today = s.query(func.count(Invoice.id)).filter(Invoice.user_id == u.id, Invoice.created >= start).scalar()
@@ -360,17 +394,21 @@ def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(Non
         b = f.file.read(MAX_BYTES + 1)
         mime = sniff(b)
         sha = hashlib.sha256(b).hexdigest()
-        prev = s.query(DocHash).join(Invoice, Invoice.id==DocHash.invoice_id).filter(DocHash.sha==sha, Invoice.client_id==client_id).filter(Invoice.id.in_(visible(s,u).with_entities(Invoice.id))).first()
+        previous = s.query(DocHash).join(Invoice, Invoice.id==DocHash.invoice_id).filter(DocHash.sha==sha, Invoice.id.in_(visible(s,u).with_entities(Invoice.id)))
+        prev = (previous.filter(Invoice.client_id==client_id) if client_id is not None else previous).first()
         if prev and s.get(Invoice, prev.invoice_id):
             res.append({"filename": f.filename, "error": f"Ta dokument je že obdelan (račun št. {prev.invoice_id})."}); continue
         if len(b) > MAX_BYTES or not mime:
             res.append({"filename": f.filename, "error": "Nepodprta ali prevelika datoteka (PDF, JPG, PNG, WEBP do 10 MB)."}); continue
-        i = Invoice(user_id=u.id,client_id=client_id,filename=os.path.basename(f.filename or "racun")[:200],mime=mime,file=b,data={},warnings=[],status="obdelava")
+        i = Invoice(user_id=u.id,client_id=client_id,filename=os.path.basename(f.filename or "racun")[:200],mime=mime,file=b,data={},warnings=[],status="obdelava",
+                    routing={"status":"manual","reason":"Poslovna stranka izbrana ob nalaganju."} if client_id is not None else None)
         s.add(i); s.flush(); s.add(DocHash(user_id=u.id,sha=sha,invoice_id=i.id)); audit(s,u,"nalozen",i); s.commit()
         try:
-            d = extract(b,mime); i.data=d; i.warnings=validate(d); i.status="pregled"; audit(s,u,"ocr_uspel",i)
+            d = extract(b,mime); i.data=d; i.warnings=validate(d); i.status="pregled"
         except Exception:
             i.status="ocr_napaka"; i.warnings=["AI obdelava ni uspela. Original je shranjen; poskusi ponovno."]; audit(s,u,"ocr_napaka",i)
+        else:
+            _assign_detected(s,u,i); audit(s,u,"ocr_uspel",i)
         s.commit(); res.append(out(i,s))
     return res
 
@@ -397,8 +435,11 @@ def update(iid: int, b: Upd, u=Depends(me), s=Depends(db)):
     if b.confirm and (not d.get("stevilka_racuna") or not d.get("datum_racuna") or dec(d.get("skupaj_bruto")) is None or any(w.startswith("Neveljaven datum") for w in w)): raise HTTPException(400,"Dopolni številko, datum izdaje in bruto znesek.")
     if b.confirm and w and not b.acknowledge: raise HTTPException(400,"Najprej potrdi pregled opozoril.")
     changed=[k for k in set(i.data or {})|set(d) if (i.data or {}).get(k)!=d.get(k)]
-    result=s.query(Invoice).filter_by(id=i.id,revision=b.revision).update({Invoice.data:d,Invoice.warnings:w,Invoice.status:"potrjen" if b.confirm else "pregled",Invoice.revision:b.revision+1},synchronize_session=False)
+    detected_id,routing = _routing_target(s,u,d) if i.client_id is None else (i.client_id,i.routing)
+    result=s.query(Invoice).filter_by(id=i.id,revision=b.revision).update({Invoice.data:d,Invoice.warnings:w,Invoice.client_id:detected_id,Invoice.routing:routing,Invoice.status:"potrjen" if b.confirm else "pregled",Invoice.revision:b.revision+1},synchronize_session=False)
     if result!=1: raise HTTPException(409,"Račun se je spremenil.")
+    if i.client_id is None and detected_id is not None:
+        s.refresh(i); audit(s,u,"stranka_samodejno_zaznana",i)
     audit(s,u,"potrjen" if b.confirm else "urejen",i,{"spremenjena_polja":sorted(changed),"opozorila_pregledana":b.acknowledge}); s.commit(); s.refresh(i)
     return out(i,s)
 
@@ -426,8 +467,9 @@ class AssignInvoice(BaseModel):
 @app.post("/api/invoices/{iid}/assign")
 def assign_invoice(iid:int,b:AssignInvoice,u=Depends(me),s=Depends(db)):
     require(u); write_lock(s); i=own(s,u,iid); check_revision(i,b.revision); editable(s,i); can_client(s,u,b.client_id)
-    if i.client_id is not None: raise HTTPException(409,"Račun že ima poslovno stranko.")
-    i.client_id=b.client_id; i.status="pregled"; i.revision+=1; audit(s,u,"stranka_dodeljena",i); s.commit(); return out(i,s)
+    if b.revision is None: raise HTTPException(409,"Osveži račun pred spremembo poslovne stranke.")
+    i.client_id=b.client_id; i.routing={"status":"manual","reason":"Poslovno stranko je potrdil administrator."}
+    i.status="pregled"; i.revision+=1; audit(s,u,"stranka_dodeljena",i); s.commit(); return out(i,s)
 
 
 @app.get("/api/invoices/{iid}/document")
@@ -442,8 +484,9 @@ def retry(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
     editable(s,i)
     if s.query(Invoice).filter_by(id=i.id,revision=i.revision).update({Invoice.status:"obdelava",Invoice.revision:i.revision+1},synchronize_session=False)!=1: raise HTTPException(409,"Račun se je spremenil.")
     s.commit(); s.refresh(i)
-    try: i.data=extract(i.file,i.mime); i.warnings=validate(i.data); i.status="pregled"; audit(s,u,"ocr_uspel",i)
+    try: i.data=extract(i.file,i.mime); i.warnings=validate(i.data); i.status="pregled"
     except Exception: i.status="ocr_napaka"; i.warnings=["AI obdelava ni uspela."]; audit(s,u,"ocr_napaka",i)
+    else: _assign_detected(s,u,i); audit(s,u,"ocr_uspel",i)
     s.commit(); return out(i,s)
 
 
@@ -452,8 +495,16 @@ def _minimax_client(s,u,ctx,company=None):
     return minimax.Client(log=log,org_id=company.minimax_org if company else os.getenv("MINIMAX_ORG_ID"))
 
 
+def mm_transport():
+    return "inbox" if os.environ.get("MINIMAX_INBOX_XML_ENABLED")=="1" else "draft"
+
+
+def mm_destination(company):
+    return {"id":company.minimax_org, "name":company.name} if company and company.minimax_org else None
+
+
 def mm_ready(company):
-    return minimax.has_credentials() and bool(company.minimax_org if company else os.getenv("MINIMAX_ORG_ID"))
+    return minimax.has_credentials() and bool(company and company.minimax_org)
 
 
 def _key(d):
@@ -499,7 +550,7 @@ def mm_stats(u=Depends(me), s=Depends(db)):
 def minimax_stats_rows(o):
     n = lambda f: sum(1 for x in o if f(x))
     return {"prepoznani": len(o), "prejeti": n(lambda x: x["vrsta"] == "prejeti"), "izdani": n(lambda x: x["vrsta"] == "izdani"),
-            "knjizeni": n(lambda x: x["stanje"] == "Osnutek v Minimaxu"), "cakajo": n(lambda x: x["stanje"] in ("Čaka na pregled", "Pripravljen za prenos")),
+            "knjizeni": n(lambda x: x["stanje"] in ("Osnutek v Minimaxu","V nabiralniku Minimax")), "cakajo": n(lambda x: x["stanje"] in ("Čaka na pregled", "Pripravljen za prenos")),
             "neuspesni": n(lambda x: x["stanje"] in ("Napaka","Preveri prenos"))}
 
 
@@ -508,15 +559,20 @@ def mm_history(u=Depends(me), s=Depends(db)):
     rows = s.query(Push).filter(Push.invoice_id.in_(visible(s,u).with_entities(Invoice.id))).order_by(Push.id.desc()).limit(200).all()
     names = {i.id: i.filename for i in s.query(Invoice.id, Invoice.filename).filter(Invoice.id.in_([r.invoice_id for r in rows] or [0]))}
     return [{"id": r.id, "racun": names.get(r.invoice_id, "(izbrisan)"), "invoice_id": r.invoice_id, "status": r.status,
-             "minimax_id": r.minimax_id, "napaka": r.error, "cas": r.created.isoformat()} for r in rows]
+             "minimax_id": r.minimax_id, "napaka": r.error, "transport":"inbox" if r.kind=="inbox" else "draft", "cas": r.created.isoformat()} for r in rows]
 
 
 @app.post("/api/invoices/{iid}/minimax/preview")
 def mm_preview(iid: int, u=Depends(me), s=Depends(db)):
     require(u,"racunovodja"); i = own(s, u, iid); d = i.data or {}; company=company_for(s,i)
-    r = {"vrsta": kind_of(d,company), "opozorila": [], "stranka": None, "podvojen": None, "povezano": mm_ready(company)}
+    transport = mm_transport()
+    r = {"vrsta": kind_of(d,company), "opozorila": [], "stranka": None, "podvojen": None,
+         "povezano": mm_ready(company), "transport":transport, "organization":mm_destination(company)}
+    if transport=="inbox" and r["organization"] is None:
+        r["opozorila"].append("Pred pošiljanjem v nabiralnik določi poslovno stranko z ID organizacije Minimax.")
+        r["povezano"]=False; return r
     if not mm_ready(company):
-        r["opozorila"].append("Povezava z Minimaxom ni nastavljena."); return r
+        r["opozorila"].append("Dodeli poslovno stranko z ID organizacije Minimax in preveri povezavo."); return r
     if r["vrsta"] == "izdani":
         r["opozorila"].append("Izdani računi se prek API-ja še ne prenašajo. Uporabi izvoz XML."); return r
     if r["vrsta"] == "neznan":
@@ -527,6 +583,8 @@ def mm_preview(iid: int, u=Depends(me), s=Depends(db)):
     ctx = {}
     try:
         c = _minimax_client(s, u, ctx, company)
+        organization=c.verify_organisation(company.tax)
+        if organization["name"]: r["organization"]=organization
         m = _find_partner(c, d)
         r["stranka"] = m
         if m["customer"] and not r["podvojen"]:
@@ -535,10 +593,16 @@ def mm_preview(iid: int, u=Depends(me), s=Depends(db)):
                 r["podvojen"] = "Račun s to številko že obstaja v Minimaxu."
             elif dup is None:
                 r["opozorila"].append("Podvojenosti v Minimaxu ni bilo mogoče preveriti."); r["povezano"]=False
-        r["akcija"] = ("Ustvari osnutek prejetega računa pri obstoječi stranki in pripni dokument." if m["customer"] else
-                       "Stranke ni v Minimaxu: ustvari novo stranko (po davčni številki) ali izberi obstoječo.")
+        if transport=="inbox":
+            if m.get("match")!="tax":
+                r["opozorila"].append("Za nabiralnik mora imeti dobavitelj v Minimaxu točno ujemajočo se davčno številko.")
+                r["povezano"]=False
+            r["akcija"]="Pošlji XML in PDF v nabiralnik organizacije. Račun še ne bo knjižen."
+        else:
+            r["akcija"] = ("Ustvari osnutek prejetega računa pri obstoječi stranki in pripni PDF in XML." if m["customer"] else
+                           "Stranke ni v Minimaxu: ustvari novo stranko (po davčni številki) ali izberi obstoječo.")
     except Exception:
-        r["opozorila"].append("Preverjanje partnerja ni uspelo."); r["povezano"]=False
+        r["opozorila"].append("Organizacije ali partnerja ni bilo mogoče potrditi v Minimaxu."); r["povezano"]=False
     s.commit()
     return r
 
@@ -552,8 +616,11 @@ class PushIn(BaseModel):
 @app.post("/api/invoices/{iid}/minimax")
 def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
     require(u,"racunovodja"); i = own(s, u, iid); check_revision(i,b.revision); d = i.data or {}; company=company_for(s,i)
+    transport=mm_transport()
     if not mm_ready(company):
-        raise HTTPException(400, "Povezava z Minimaxom še ni nastavljena na strežniku.")
+        raise HTTPException(400, "Dodeli poslovno stranko z ID organizacije Minimax in preveri povezavo.")
+    if transport=="inbox" and (mm_destination(company) is None or b.revision is None):
+        raise HTTPException(400,"Pred pošiljanjem preveri dodeljeno organizacijo in osveži račun.")
     if i.status != "potrjen":
         raise HTTPException(400, "Račun najprej potrdi.")
     if not re.fullmatch(r"[A-Z]{3}",str(d.get("valuta") or "")) or not d.get("datum_storitve") and not d.get("datum_dobave") or not d.get("datum_zapadlosti") or not d.get("datum_prejema"):
@@ -565,12 +632,25 @@ def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
     other = _local_dup(s, u, i)
     if other:
         return {"ok": False, "koda": "podvojen", "sporocilo": "Račun z isto številko in dobaviteljem je že prenesen ali rezerviran."}
+    try: pdf=companion_pdf(i.file,i.mime)
+    except ValueError as exc: raise HTTPException(422,str(exc)) from exc
+    xml=eslog.build_xml(d)
+    stem=export_stem(i.filename)
     ctx = {}
     c = _minimax_client(s, u, ctx, company)
+    captured_client = i.client_id
     push = None
+    try:
+        c.verify_organisation(company.tax)
+    except Exception as exc:
+        s.commit()
+        raise HTTPException(409,"Davčne številke izbrane organizacije ni bilo mogoče potrditi v Minimaxu. Prenos je blokiran.") from exc
     try:
         m = _find_partner(c,d)
         cust = b.customer_id
+        if transport=="inbox":
+            if b.create_partner or m.get("match")!="tax" or not m.get("customer"):
+                raise minimax.MinimaxError("Za nabiralnik je potreben obstoječi dobavitelj s točno davčno številko.")
         if cust and cust not in [x.get("CustomerId") for x in m.get("kandidati",[])+([m["customer"]] if m.get("customer") else [])]: raise minimax.MinimaxError("Izbrani partner ni med najdenimi kandidati.")
         if not cust:
             if m["match"]:
@@ -588,45 +668,76 @@ def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
             s.commit()
             return {"ok": False, "koda": "podvojen", "sporocilo": "Račun s to številko že obstaja v Minimaxu."}
         if dup is None: raise minimax.MinimaxError("Podvojenosti ni mogoče preveriti. Prenos je blokiran.")
-        cur = c.currency_id(str(d.get("valuta") or "").upper())
+        cur = c.currency_id(str(d.get("valuta") or "").upper()) if transport=="draft" else None
         # Serialise transfer reservation across workers on PostgreSQL; commit before the external write.
         write_lock(s)
         s.refresh(i)
-        if (b.revision is not None and i.revision!=b.revision) or i.status!="potrjen" or i.data!=d or s.query(Push).filter(Push.invoice_id==i.id,Push.status.in_(["ok","pending","unknown"])).first() or _local_dup(s,u,i): raise minimax.MinimaxError("Račun je spremenjen ali je prenos že rezerviran.")
-        push=Push(invoice_id=i.id,user_id=u.id,status="pending",kind="prejeti",customer_id=str(cust))
+        if (b.revision is not None and i.revision!=b.revision) or i.status!="potrjen" or i.client_id!=captured_client or i.data!=d or s.query(Push).filter(Push.invoice_id==i.id,Push.status.in_(["ok","pending","unknown"])).first() or _local_dup(s,u,i): raise minimax.MinimaxError("Račun je spremenjen ali je prenos že rezerviran.")
+        push=Push(invoice_id=i.id,user_id=u.id,status="pending",kind="inbox" if transport=="inbox" else "prejeti",customer_id=str(cust))
         s.add(push); i.revision+=1; s.flush(); ctx["push"]=push.id; audit(s,u,"prenos_zacet",i); s.commit()
-        mid = c.create_received_invoice(minimax.to_payload(d, cust, cur))
+        if transport=="inbox":
+            mid=c.create_inbox_invoice(customer_id=cust, stem=stem, pdf=pdf, xml=xml, reference=f"Račun AI #{i.id}")
+        else:
+            mid = c.create_received_invoice(minimax.to_payload(d, cust, cur))
         push.minimax_id, push.status = str(mid), "ok"
-        try:
-            c.add_attachment(mid, i.file, i.filename, i.mime)
-        except Exception as e:
-            push.error = "Osnutek je ustvarjen, priponka ni potrjena. Preveri v Minimaxu."
-        audit(s,u,"osnutek_prenesen",i,{"minimax_id":str(mid),"priponka_uspeh":not bool(push.error)}); s.commit()
-        return {"ok": True, "minimax_id": mid, "sporocilo": push.error or "Osnutek računa je ustvarjen v Minimaxu. Vrstice in konte dopolni tam."}
+        if transport=="draft":
+            try:
+                c.add_attachment(mid,pdf,stem+".pdf","application/pdf")
+                c.add_attachment(mid,xml,stem+".xml","application/xml")
+            except Exception:
+                push.error = "Osnutek je ustvarjen, prenos obeh priponk ni potrjen. Preveri v Minimaxu."
+        action="nabiralnik_prenesen" if transport=="inbox" else "osnutek_prenesen"
+        audit(s,u,action,i,{"minimax_id":str(mid),"priponka_uspeh":not bool(push.error)}); s.commit()
+        message="XML in PDF sta poslana v nabiralnik Minimax. Račun ni knjižen." if transport=="inbox" else "Osnutek s PDF in e-SLOG XML je v Minimaxu. Vrstice in konte dopolni pred knjiženjem."
+        return {"ok": True, "minimax_id": mid, "transport":transport, "sporocilo": push.error or message}
     except Exception:
         if push:
             push.status="unknown"; push.error="Izid prenosa ni potrjen. Pred ponovitvijo preveri Minimax."; audit(s,u,"prenos_neznan",i)
         s.commit()
-        raise HTTPException(502,"Prenos ni potrjen. Preveri povezavo, partnerja in morebitni osnutek v Minimaxu.")
+        raise HTTPException(502,"Prenos ni potrjen. Preveri povezavo, partnerja in morebitni prejem v Minimaxu.")
 
 
 @app.get("/api/invoices/{iid}/export")
 def export(iid: int, u=Depends(me), s=Depends(db)):
     i = own(s, u, iid)
-    base = re.sub(r"[^A-Za-z0-9._-]", "_", re.sub(r"\.[^.]+$", "", i.filename)) or "racun"
+    if i.status not in ("pregled", "potrjen") or not i.data:
+        raise HTTPException(409,"Za izvoz najprej dokončaj OCR in pregled računa.")
+    base = export_stem(i.filename)
+    try:
+        pdf = companion_pdf(i.file,i.mime)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from exc
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr(re.sub(r"[\\/\x00-\x1f]", "_", i.filename).strip(".") or "racun", i.file)
-        z.writestr(base + ".xml", eslog.build_xml(i.data))
-        z.writestr(base + ".json", json.dumps(i.data, ensure_ascii=False, indent=2))
+        z.writestr(base + ".pdf",pdf)
+        z.writestr(base + ".xml",eslog.build_xml(i.data))
     return Response(buf.getvalue(), media_type="application/zip",
-                    headers={"Content-Disposition": f'attachment; filename="{base}_minimax.zip"'})
+                    headers={"Content-Disposition": f'attachment; filename="{base}_minimax.zip"', "Cache-Control":"no-store"})
+
 
 
 
 @app.get("/api/me")
 def profile(u=Depends(me)):
-    return {"id":u.id,"email":u.email,"role":u.role,"display_name":u.display_name,"shared_access":shared(u)}
+    return {"id":u.id,"email":u.email,"role":u.role,"display_name":u.display_name,"shared_access":shared(u),
+            "preferences": {**DEFAULT_PREFERENCES, **(u.preferences or {})}}
+
+
+DEFAULT_PREFERENCES = {"theme":"light", "density":"comfortable", "accent":"petrol"}
+
+
+class PreferencesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    theme: Literal["light","dark","system"] | None = None
+    density: Literal["comfortable","compact"] | None = None
+    accent: Literal["petrol","blue","plum"] | None = None
+
+
+@app.put("/api/me/preferences")
+def set_preferences(b:PreferencesIn, u=Depends(me), s=Depends(db)):
+    u.preferences = {**(u.preferences or {}), **b.model_dump(exclude_none=True)}
+    s.commit()
+    return profile(u)
 
 
 class CompanyIn(BaseModel):

@@ -18,6 +18,7 @@ D={'dobavitelj':{'naziv':'Dobavitelj','davcna_stevilka':'12345678','iban':'SI56 
 
 class FakeMinimax:
     def __init__(self):self.created=0
+    def verify_organisation(self,expected_tax):return {'id':'42','name':'Kupec'}
     def find_customer(self,**kw):return {'match':'tax','customer':{'CustomerId':12},'kandidati':[]}
     def find_duplicate(self,*a):return False
     def currency_id(self,*a):return 1
@@ -165,5 +166,113 @@ class Workflow(unittest.TestCase):
         i=r.json()[0];self.assertEqual(i['status'],'ocr_napaka');self.assertEqual(self.c.get(f"/api/invoices/{i['id']}/document",headers=self.a).content,b'%PDF-failed')
         with patch.object(main,'extract',return_value=D.copy()):
             r=self.c.post(f"/api/invoices/{i['id']}/retry",headers=self.a);self.assertEqual(r.json()['status'],'pregled')
+
+    def test_profile_preferences_are_personal(self):
+        target = self.headers['reader']
+        url = '/api/me/preferences'
+        self.assertEqual(self.c.put(url,headers=target,json={'accent':'red'}).status_code,422)
+        self.assertEqual(self.c.put(url,headers=target,json={'role':'admin'}).status_code,422)
+        r=self.c.put(url,headers=target,json={'theme':'dark','density':'compact'})
+        self.assertEqual(r.json()['preferences'],{'theme':'dark','density':'compact','accent':'petrol'})
+        self.c.put(url,headers=target,json={'accent':'plum'}).raise_for_status()
+        self.assertEqual(self.c.get('/api/workspace',headers=target).json()['profile']['preferences'],{'theme':'dark','density':'compact','accent':'plum'})
+        self.assertEqual(self.c.get('/api/me',headers=self.a).json()['preferences'],{'theme':'light','density':'comfortable','accent':'petrol'})
+
+    def test_routing_matches_and_fails_closed(self):
+        import copy
+        a=self.a; outsider=self.headers['other']
+        company=self.c.post('/api/clients',headers=a,json={'name':'Testni prejemnik','tax':'91827361','minimax_org':'43'}).json()
+        d=copy.deepcopy(D); d['kupec']['davcna_stevilka']='SI91827361';d['dobavitelj']['davcna_stevilka']='12345679'
+        def upload(doc, name, headers):
+            with patch.object(main,'extract',return_value=copy.deepcopy(doc)):
+                return self.c.post('/api/invoices',headers=headers,files={'files':(name,b'%PDF-'+name.encode(),'application/pdf')}).json()[0]
+        matched=upload(d,'auto-routing.pdf',a)
+        self.assertEqual(matched['client_id'],company['id'])
+        self.assertEqual(matched['routing']['status'],'automatic')
+        self.assertEqual(matched['vrsta'],'prejeti')
+        isolated=upload(d,'unauthorized-routing.pdf',outsider)
+        self.assertEqual(isolated['routing']['status'],'unmatched')
+        self.assertIsNone(isolated['routing']['company_name'])
+        other=self.c.post('/api/clients',headers=a,json={'name':'Testni dobavitelj','tax':'12345679','minimax_org':'44'}).json()
+        ambiguous=upload(d,'ambiguous-routing.pdf',a)
+        self.assertIsNone(ambiguous['client_id'])
+        self.assertEqual(ambiguous['routing']['status'],'ambiguous')
+        destination=f"/api/invoices/{matched['id']}/assign"
+        self.assertEqual(self.c.post(destination,headers=outsider,json={'client_id':other['id'],'revision':matched['revision']}).status_code,403)
+        self.assertEqual(self.c.post(destination,headers=a,json={'client_id':other['id'],'revision':matched['revision']+1}).status_code,409)
+        override=self.c.post(destination,headers=a,json={'client_id':other['id'],'revision':matched['revision']}).json()
+        self.assertEqual(override['routing']['status'],'manual')
+        self.assertEqual(override['vrsta'],'izdani')
+
+    def test_export_photo_stays_xml_compatible(self):
+        import io, zipfile, copy
+        from PIL import Image
+        import eslog
+        photo=io.BytesIO()
+        Image.new("RGBA",(24,32),"#556677").save(photo,format="PNG")
+        with patch.object(main,'extract',return_value=copy.deepcopy(D)):
+            invoice=self.c.post('/api/invoices',headers=self.a,files={'files':('test-fotografija.png',photo.getvalue(),'image/png')},data={'client_id':self.cid}).json()[0]
+        response=self.c.get(f"/api/invoices/{invoice['id']}/export",headers=self.a)
+        self.assertEqual(response.status_code,200)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
+            self.assertEqual(set(bundle.namelist()),{'test-fotografija.pdf','test-fotografija.xml'})
+            self.assertTrue(bundle.read('test-fotografija.pdf').startswith(b'%PDF'))
+            self.assertEqual(bundle.read('test-fotografija.xml'),eslog.build_xml(invoice['data']))
+
+    def test_inbox_transport_with_unchanged_xml_and_no_booking(self):
+        import base64, copy
+        import eslog, minimax
+        from unittest.mock import Mock
+        doc=copy.deepcopy(D);doc['stevilka_racuna']='INBOX-999'
+        original=b'%PDF-inbox-unchanged'
+        with patch.object(main,'extract',return_value=doc):
+            invoice=self.c.post('/api/invoices',headers=self.a,files={'files':('test-inbox.pdf',original,'application/pdf')},data={'client_id':self.cid}).json()[0]
+        path=f"/api/invoices/{invoice['id']}"
+        cli=minimax.Client(org_id="42")
+        create_result=Mock(headers={'Location':'https://minimax.test/si/api/orgs/42/inbox/887'})
+        organization=Mock()
+        organization.json.return_value={'OrganisationId':42,'TaxNumber':'87654321','Title':'Kupec','Status':'V'}
+        cli.request=Mock(side_effect=lambda method,*args,**kwargs: organization if method=='GET' else create_result)
+        cli.find_customer=lambda **kwargs: {'match':'tax','customer':{'CustomerId':12},'kandidati':[]}
+        cli.find_duplicate=lambda *args: False
+        cli.status=lambda: {'organizacije':[{'id':'42','ime':'Testni Minimax'}]}
+        with patch.object(main,'_minimax_client',return_value=cli), patch.dict(os.environ,{'MINIMAX_INBOX_XML_ENABLED':'1'}):
+            preview=self.c.post(path+'/minimax/preview',headers=self.a).json()
+            self.assertEqual(preview['transport'],'inbox')
+            self.assertEqual(preview['organization'],{'id':'42','name':'Kupec'})
+            self.assertEqual(self.c.post(path+'/minimax',headers=self.a,json={'revision':0}).status_code,400)
+            confirmed=self.c.put(path,headers=self.a,json={'data':invoice['data'],'revision':0,'confirm':True,'acknowledge':True}).json()
+            r=self.c.post(path+'/minimax',headers=self.a,json={'revision':confirmed['revision']})
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(r.json()['minimax_id'],887)
+            self.assertEqual(r.json()['transport'],'inbox')
+            self.assertEqual(self.c.post(path+'/minimax',headers=self.a,json={'revision':confirmed['revision']+1}).status_code,409)
+        self.assertIn(('GET','orgs/42'),[c.args for c in cli.request.call_args_list])
+        post_calls=[c for c in cli.request.call_args_list if c.args[0]=='POST']
+        self.assertEqual(len(post_calls),1)
+        args,kwargs=post_calls[0]
+        self.assertEqual(args,('POST','orgs/42/inbox'))
+        self.assertEqual(kwargs['json']['InboxType'],'PR')
+        self.assertNotIn('StatusOfReceivedInvoice',kwargs['json'])
+        pdf,xml=kwargs['json']['Attachments']
+        self.assertEqual(base64.b64decode(pdf['AttachmentData']),original)
+        self.assertEqual(base64.b64decode(xml['AttachmentData']),eslog.build_xml(confirmed['data']))
+
+    def test_minimax_cannot_send_to_mismapped_organisation(self):
+        import copy, minimax
+        from unittest.mock import Mock
+        doc=copy.deepcopy(D);doc['stevilka_racuna']='BLOCK-WRONG-ORG'
+        with patch.object(main,'extract',return_value=doc):
+            invoice=self.c.post('/api/invoices',headers=self.a,files={'files':('wrong-org.pdf',b'%PDF-wrong-org','application/pdf')},data={'client_id':self.cid}).json()[0]
+        path=f"/api/invoices/{invoice['id']}"
+        confirmed=self.c.put(path,headers=self.a,json={'data':invoice['data'],'revision':0,'confirm':True,'acknowledge':True}).json()
+        cli=minimax.Client(org_id="42")
+        response=Mock()
+        response.json.return_value={'OrganisationId':42,'TaxNumber':'91827361','Title':'Druga družba','Status':'V'}
+        cli.request=Mock(return_value=response)
+        with patch.object(main,'_minimax_client',return_value=cli):
+            refused=self.c.post(path+'/minimax',headers=self.a,json={'revision':confirmed['revision']})
+        self.assertEqual(refused.status_code,409)
+        cli.request.assert_called_once_with('GET','orgs/42')
 
 if __name__=='__main__':unittest.main()

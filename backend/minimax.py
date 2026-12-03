@@ -95,6 +95,18 @@ class Client:
                 ours = name
         return {"organizacija": ours, "najdena": ours is not None, "organizacije": lst}
 
+    def verify_organisation(self, expected_tax):
+        """Refuse to send if the configured Minimax mapping belongs to another tax number."""
+        if not re.fullmatch(r"[1-9][0-9]*",self.org_id):
+            raise MinimaxError("Neveljaven ID organizacije Minimax.")
+        doc=self.request("GET",f"orgs/{self.org_id}").json()
+        expected=tax_number(expected_tax)
+        if (not isinstance(doc,dict) or str(doc.get("OrganisationId"))!=self.org_id
+                or not expected or tax_number(doc.get("TaxNumber") or doc.get("VATIdentificationNumber"))!=expected
+                or doc.get("Status") not in (None,"","V")):
+            raise MinimaxError("Davčna številka v Minimaxu ne potrjuje izbrane organizacije.")
+        return {"id":self.org_id,"name":doc.get("Title") or ""}
+ 
     # --- stranke
     def search_customers(self, text):
         r = self.request("GET", f"orgs/{self.org_id}/customers", params={"SearchString": text, "CurrentPage": 1, "PageSize": 20})
@@ -167,6 +179,24 @@ class Client:
             raise MinimaxError("Račun je bil ustvarjen, ID pa ni bil vrnjen. Preveri v Minimaxu.")
         return int(m.group(1))
 
+    def create_inbox_invoice(self, *, customer_id, stem, pdf, xml, reference):
+        """Documented SI Inbox route: one write, no create/approve accounting action."""
+        def part(data, ext, mime):
+            return {"AttachmentData":base64.b64encode(data).decode("ascii"),
+                    "AttachmentFileName":f"{stem}.{ext}", "AttachmentMimeType":mime}
+        response=self.request("POST",f"orgs/{self.org_id}/inbox",redact=True,
+                              json={"Customer":{"ID":customer_id},"InboxType":"PR","Description":reference,
+                                    "Attachments":[part(pdf,"pdf","application/pdf"),part(xml,"xml","application/xml")]})
+        found=re.search(r"/inbox/(\d+)(?:[?#].*)?$",response.headers.get("Location",""),re.I)
+        if found: return int(found.group(1))
+        try:
+            payload = response.json()
+            mid = payload.get("InboxId") if isinstance(payload,dict) else None
+            if re.fullmatch(r"[1-9][0-9]*",str(mid)): return int(mid)
+        except ValueError:
+            pass
+        raise MinimaxError("Minimax ni vrnil ID prejema; preveri nabiralnik in ne ponavljaj prenosa.")
+ 
     def add_attachment(self, invoice_id, data: bytes, filename, mime):
         self.request("POST", f"orgs/{self.org_id}/receivedinvoices/{invoice_id}/attachments", redact=True,
                      json={"AttachmentData": base64.b64encode(data).decode(), "AttachmentFileName": filename,

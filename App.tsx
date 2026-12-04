@@ -85,6 +85,8 @@ const Banner = ({ msg, onClose }: { msg: string; onClose: () => void }) => {
 export default function App() {
   const [tok, setTok] = useState(localStorage.getItem("tok"));
   const [tab, setTab] = useState<"racuni" | "minimax" | "dashboard" | "clients" | "employees" | "audit">("dashboard");
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [downloading, setDownloading] = useState(false);
   const [list, setList] = useState<Inv[]>([]);
   const [sel, setSel] = useState<Inv | null>(null);
   const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false); const [over, setOver] = useState(false);
@@ -125,7 +127,7 @@ export default function App() {
   const canEdit = canApprove || profile?.role === "zaposleni";
 
 
-  const logout = () => { batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setTab("dashboard"); };
+  const logout = () => { batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setChecked(new Set()); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setTab("dashboard"); };
   const api = async (path: string, opt: RequestInit = {}) => {
     const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), ...(tok ? { Authorization: "Bearer " + tok } : {}) } });
     if (r.status === 401 && tok && localStorage.getItem("tok")===tok) logout();
@@ -354,6 +356,34 @@ export default function App() {
   const stale = !!(sel && latest && (latest.revision>sel.revision || (latest.revision===sel.revision && latest.stanje!==sel.stanje)));
   const locked = stale || !canEdit || ["Osnutek v Minimaxu","Preveri prenos","Arhiviran","V obdelavi"].includes(sel?.stanje || "");
   const filtered = list.filter(i => (!clientId || String(i.client_id)===clientId) && (!statusFilter || i.stanje===statusFilter) && (!month || i.created.startsWith(month)) && (!employeeFilter || String(i.user_id)===employeeFilter) && (!search || [i.filename,get(i.data,"dobavitelj.naziv"),get(i.data,"kupec.naziv"),get(i.data,"stevilka_racuna")].join(" ").toLowerCase().includes(search.toLowerCase())));
+  const selectedDocuments = filtered.filter(invoice => checked.has(invoice.id));
+  const downloadSelected = async () => {
+    if (downloading || !selectedDocuments.length) return;
+    setDownloading(true);
+    setMsg("");
+    try {
+      const { default: JSZip } = await import("jszip");
+      const zip = new JSZip();
+      for (const invoice of selectedDocuments) {
+        if (localStorage.getItem("tok") !== tok) return;
+        const response = await api(`/invoices/${invoice.id}/document`);
+        const filename = (invoice.filename || "dokument").replace(/[<>:"|?*\/\\]/g, "_");
+        zip.file(`${invoice.id}_${filename}`, await response.blob());
+      }
+      const archive = await zip.generateAsync({ type: "blob" });
+      if (localStorage.getItem("tok") !== tok) return;
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(archive);
+      link.download = "izbrani_dokumenti.zip";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (error) {
+      if (localStorage.getItem("tok") === tok) setMsg(error instanceof Error ? error.message : "Prenos dokumentov ni uspel.");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -447,10 +477,21 @@ export default function App() {
           </section>
 
           <div className="grid items-start gap-6 lg:grid-cols-[16rem_1fr]">
+            <div className="min-w-0 space-y-3">
+              <button type="button" className={btnP} disabled={downloading || !selectedDocuments.length} onClick={downloadSelected}>
+                <Ico n="download" c="w-4 h-4" />{downloading ? "Pripravljam ZIP …" : `Prenesi izbrane dokumente (${selectedDocuments.length})`}
+              </button>
             <ul className="space-y-2">
               {!filtered.length && <li className={`${card} p-6 text-center text-sm text-slate-500`}>Za izbrane filtre ni računov.</li>}
               {filtered.map(i => (
-                <li key={i.id}><button onClick={() => pick(i)} className={`flex w-full items-center gap-3 rounded-2xl border bg-white p-3.5 text-left shadow-sm transition hover:shadow dark:bg-slate-900 ${sel?.id === i.id ? "border-blue-500 ring-2 ring-blue-500/20" : "border-slate-200/80 dark:border-slate-800"}`}>
+                <li key={i.id} className="flex items-center gap-2"><input type="checkbox" className="h-5 w-5 shrink-0" aria-label={`Izberi dokument ${i.filename} (#${i.id})`} checked={checked.has(i.id)} disabled={downloading} onChange={e => {
+                  const selected = e.currentTarget.checked;
+                  setChecked(previous => {
+                    const next = new Set(previous);
+                    if (selected) next.add(i.id); else next.delete(i.id);
+                    return next;
+                  });
+                }} /><button onClick={() => pick(i)} className={`flex w-full items-center gap-3 rounded-2xl border bg-white p-3.5 text-left shadow-sm transition hover:shadow dark:bg-slate-900 ${sel?.id === i.id ? "border-blue-500 ring-2 ring-blue-500/20" : "border-slate-200/80 dark:border-slate-800"}`}>
                   <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-slate-100 text-sm font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">{ini(get(i.data, "dobavitelj.naziv"))}</div>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{get(i.data, "dobavitelj.naziv") || i.filename}</div>
@@ -459,6 +500,7 @@ export default function App() {
                   </div>
                 </button></li>))}
             </ul>
+            </div>
 
             {sel ? (
               <section className={`${card} space-y-5 p-5 sm:p-6`}>

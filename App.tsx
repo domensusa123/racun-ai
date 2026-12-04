@@ -366,9 +366,13 @@ export default function App() {
       const zip = new JSZip();
       for (const invoice of selectedDocuments) {
         if (localStorage.getItem("tok") !== tok) return;
-        const response = await api(`/invoices/${invoice.id}/document`);
-        const filename = (invoice.filename || "dokument").replace(/[<>:"|?*\/\\]/g, "_");
-        zip.file(`${invoice.id}_${filename}`, await response.blob());
+        const response = await api(`/invoices/${invoice.id}/export?include_json=false`);
+        const exported = await JSZip.loadAsync(await response.arrayBuffer());
+        for (const entry of Object.values(exported.files)) {
+          if (entry.dir) continue;
+          const filename = entry.name.replace(/[<>:"|?*\/\\]/g, "_");
+          zip.file(`racun_${invoice.id}/${filename}`, await entry.async("uint8array"));
+        }
       }
       const archive = await zip.generateAsync({ type: "blob" });
       if (localStorage.getItem("tok") !== tok) return;

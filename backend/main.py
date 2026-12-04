@@ -612,14 +612,15 @@ def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
 
 
 @app.get("/api/invoices/{iid}/export")
-def export(iid: int, u=Depends(me), s=Depends(db)):
+def export(iid: int, u=Depends(me), s=Depends(db), include_json: bool = True):
     i = own(s, u, iid)
     base = re.sub(r"[^A-Za-z0-9._-]", "_", re.sub(r"\.[^.]+$", "", i.filename)) or "racun"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(re.sub(r"[\\/\x00-\x1f]", "_", i.filename).strip(".") or "racun", i.file)
         z.writestr(base + ".xml", eslog.build_xml(i.data))
-        z.writestr(base + ".json", json.dumps(i.data, ensure_ascii=False, indent=2))
+        if include_json:
+            z.writestr(base + ".json", json.dumps(i.data, ensure_ascii=False, indent=2))
     return Response(buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{base}_minimax.zip"'})
 

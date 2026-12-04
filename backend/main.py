@@ -412,6 +412,45 @@ def delete(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
     i.status="arhiviran"; i.revision+=1; audit(s,u,"arhiviran",i); s.commit(); return {"ok":True}
 
 
+class DeleteDocument(BaseModel):
+    id: int
+    revision: int
+    created: str
+
+
+@app.post("/api/invoices/permanent-delete")
+def delete_documents(documents: list[DeleteDocument], u=Depends(me), s=Depends(db)):
+    require(u, "racunovodja")
+    selected = {doc.id: doc for doc in documents}
+    if not selected or len(selected) != len(documents):
+        raise HTTPException(400, "Izberi dokumente za izbris.")
+    write_lock(s)
+    if s.get_bind().dialect.name == "sqlite":
+        # Acquire the SQLite writer lock before checking revisions and transfers.
+        s.execute(text("UPDATE invoices SET revision = revision WHERE 0"))
+    ids = list(selected)
+    rows = visible(s, u).filter(Invoice.id.in_(ids)).with_entities(
+        Invoice.id, Invoice.revision, Invoice.created, Invoice.status
+    ).all()
+    if len(rows) != len(ids):
+        raise HTTPException(404, "Eden od dokumentov ni več dostopen. Osveži seznam.")
+    for row in rows:
+        check_revision(row, selected[row.id].revision)
+        if row.created.isoformat() != selected[row.id].created or row.status == "obdelava":
+            raise HTTPException(409, f"Dokument #{row.id} se je spremenil ali je v obdelavi.")
+    transfers = s.query(Push).filter(Push.invoice_id.in_(ids))
+    if transfers.filter(Push.status.in_(["pending", "unknown"])).first():
+        raise HTTPException(409, "Najprej razreši odprti prenos v Minimax.")
+    s.query(ApiLog).filter(ApiLog.push_id.in_(transfers.with_entities(Push.id))).delete(synchronize_session=False)
+    transfers.delete(synchronize_session=False)
+    s.query(DocHash).filter(DocHash.invoice_id.in_(ids)).delete(synchronize_session=False)
+    s.query(Audit).filter(Audit.invoice_id.in_(ids)).delete(synchronize_session=False)
+    s.query(Invoice).filter(Invoice.id.in_(ids)).delete(synchronize_session=False)
+    audit(s, u, "trajni_izbris", details={"stevilo": len(ids)})
+    s.commit()
+    return {"deleted": len(ids)}
+
+
 @app.post("/api/invoices/{iid}/restore")
 def restore(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
     require(u,"racunovodja"); write_lock(s); i=own(s,u,iid); check_revision(i,revision)

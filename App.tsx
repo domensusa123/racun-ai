@@ -368,6 +368,29 @@ export default function App() {
       return next;
     });
   };
+  const deleteSelected = async () => {
+    if (!canApprove || busy || downloading || batchActive || !selectedDocuments.length) return;
+    if (!window.confirm(`Trajno izbrišem izbrane dokumente (število: ${selectedDocuments.length})? Izvirniki in prebrani podatki bodo odstranjeni iz Račun AI. Izbrisa ni mogoče razveljaviti.`)) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      const documents = selectedDocuments.map(({ id, revision, created }) => ({ id, revision, created }));
+      await jpost("/invoices/permanent-delete", documents);
+      if (localStorage.getItem("tok") !== tok) return;
+      const removed = new Set(documents.map(doc => doc.id));
+      syncGeneration.current++;
+      setList(rows => rows.filter(row => !removed.has(row.id)));
+      setChecked(previous => new Set([...previous].filter(id => !removed.has(id))));
+      setBatch(rows => rows.filter(row => !row.saved || !removed.has(row.saved.id)));
+      setSel(current => current && removed.has(current.id) ? null : current);
+      if (sel && removed.has(sel.id)) { setPrev(null); setDirty(false); }
+      setMsg(`Trajno izbrisani dokumenti: ${removed.size}.`);
+    } catch (error) {
+      if (localStorage.getItem("tok") === tok) setMsg(error instanceof Error ? error.message : "Izbris ni uspel.");
+    } finally {
+      setBusy(false);
+    }
+  };
   const downloadSelected = async () => {
     if (downloading || !selectedDocuments.length) return;
     setDownloading(true);
@@ -494,17 +517,20 @@ export default function App() {
           <div className="grid items-start gap-6 lg:grid-cols-[16rem_1fr]">
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" className={btnS} disabled={downloading || !filtered.length} onClick={toggleVisibleDocuments}>
+                <button type="button" className={btnS} disabled={busy || downloading || !filtered.length} onClick={toggleVisibleDocuments}>
                   {allVisibleChecked ? "Odstrani vse kljukice" : "Izberi vse dokumente"}
                 </button>
-                <button type="button" className={btnP} disabled={downloading || !selectedDocuments.length} onClick={downloadSelected}>
+                <button type="button" className={btnP} disabled={busy || downloading || !selectedDocuments.length} onClick={downloadSelected}>
                 <Ico n="download" c="w-4 h-4" />{downloading ? "Pripravljam ZIP …" : `Prenesi izbrane dokumente (${selectedDocuments.length})`}
                 </button>
+                {canApprove && <button type="button" className={`${btnS} text-red-700 dark:text-red-400`} disabled={busy || downloading || batchActive || !selectedDocuments.length} onClick={deleteSelected}>
+                  Trajno izbriši izbrane
+                </button>}
               </div>
             <ul className="space-y-2">
               {!filtered.length && <li className={`${card} p-6 text-center text-sm text-slate-500`}>Za izbrane filtre ni računov.</li>}
               {filtered.map(i => (
-                <li key={i.id} className="flex items-center gap-2"><input type="checkbox" className="h-5 w-5 shrink-0" aria-label={`Izberi dokument ${i.filename} (#${i.id})`} checked={checked.has(i.id)} disabled={downloading} onChange={e => {
+                <li key={i.id} className="flex items-center gap-2"><input type="checkbox" className="h-5 w-5 shrink-0" aria-label={`Izberi dokument ${i.filename} (#${i.id})`} checked={checked.has(i.id)} disabled={busy || downloading} onChange={e => {
                   const selected = e.currentTarget.checked;
                   setChecked(previous => {
                     const next = new Set(previous);

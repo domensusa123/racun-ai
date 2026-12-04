@@ -357,6 +357,17 @@ export default function App() {
   const locked = stale || !canEdit || ["Osnutek v Minimaxu","Preveri prenos","Arhiviran","V obdelavi"].includes(sel?.stanje || "");
   const filtered = list.filter(i => (!clientId || String(i.client_id)===clientId) && (!statusFilter || i.stanje===statusFilter) && (!month || i.created.startsWith(month)) && (!employeeFilter || String(i.user_id)===employeeFilter) && (!search || [i.filename,get(i.data,"dobavitelj.naziv"),get(i.data,"kupec.naziv"),get(i.data,"stevilka_racuna")].join(" ").toLowerCase().includes(search.toLowerCase())));
   const selectedDocuments = filtered.filter(invoice => checked.has(invoice.id));
+  const allVisibleChecked = filtered.length > 0 && selectedDocuments.length === filtered.length;
+  const toggleVisibleDocuments = () => {
+    setChecked(previous => {
+      const next = new Set(previous);
+      for (const invoice of filtered) {
+        if (allVisibleChecked) next.delete(invoice.id);
+        else next.add(invoice.id);
+      }
+      return next;
+    });
+  };
   const downloadSelected = async () => {
     if (downloading || !selectedDocuments.length) return;
     setDownloading(true);
@@ -482,9 +493,14 @@ export default function App() {
 
           <div className="grid items-start gap-6 lg:grid-cols-[16rem_1fr]">
             <div className="min-w-0 space-y-3">
-              <button type="button" className={btnP} disabled={downloading || !selectedDocuments.length} onClick={downloadSelected}>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className={btnS} disabled={downloading || !filtered.length} onClick={toggleVisibleDocuments}>
+                  {allVisibleChecked ? "Odstrani vse kljukice" : "Izberi vse dokumente"}
+                </button>
+                <button type="button" className={btnP} disabled={downloading || !selectedDocuments.length} onClick={downloadSelected}>
                 <Ico n="download" c="w-4 h-4" />{downloading ? "Pripravljam ZIP …" : `Prenesi izbrane dokumente (${selectedDocuments.length})`}
-              </button>
+                </button>
+              </div>
             <ul className="space-y-2">
               {!filtered.length && <li className={`${card} p-6 text-center text-sm text-slate-500`}>Za izbrane filtre ni računov.</li>}
               {filtered.map(i => (

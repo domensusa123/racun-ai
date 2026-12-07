@@ -276,7 +276,7 @@ export default function App() {
   const pick = (i: Inv) => { if(dirty && !window.confirm("Zavrzi neshranjene spremembe?"))return; setDirty(false);setSel(i); setPrev(null); setChoice({ create: false, id: null }); setMsg(""); };
   const exportZip = async () => {
     if (!sel) return;
-    const b = await (await api(`/invoices/${sel.id}/export`)).blob();
+    const b = await (await api(`/invoices/${sel.id}/export?include_json=false`)).blob();
     const a = document.createElement("a"); a.href = URL.createObjectURL(b);
     a.download = sel.filename.replace(/\.[^.]+$/, "") + "_minimax.zip"; a.click();
   };
@@ -402,11 +402,19 @@ export default function App() {
         if (localStorage.getItem("tok") !== tok) return;
         const response = await api(`/invoices/${invoice.id}/export?include_json=false`);
         const exported = await JSZip.loadAsync(await response.arrayBuffer());
-        for (const entry of Object.values(exported.files)) {
-          if (entry.dir) continue;
-          const filename = entry.name.replace(/[<>:"|?*\/\\]/g, "_");
-          zip.file(`racun_${invoice.id}/${filename}`, await entry.async("uint8array"));
+        const entries = Object.values(exported.files).filter(entry => !entry.dir);
+        const xml = entries.filter(entry => /\.xml$/i.test(entry.name));
+        const originals = entries.filter(entry => !/\.(xml|json)$/i.test(entry.name));
+        if (xml.length !== 1 || originals.length !== 1) {
+          throw new Error(`Račun #${invoice.id}: manjka original ali XML.`);
         }
+        const original = originals[0];
+        const safeName = original.name.split("/").pop()!.replace(/[<>:"|?*\\\x00-\x1f]/g, "_").replace(/[. ]+$/, "");
+        const extension = safeName.match(/\.[^.]+$/)?.[0] || "";
+        const stem = safeName.slice(0, safeName.length - extension.length).replace(/[. ]+$/, "").slice(0, 160) || "racun";
+        const base = `racun_${invoice.id}_${stem}`;
+        zip.file(base + extension, await original.async("uint8array"));
+        zip.file(base + ".xml", await xml[0].async("uint8array"));
       }
       const archive = await zip.generateAsync({ type: "blob" });
       if (localStorage.getItem("tok") !== tok) return;

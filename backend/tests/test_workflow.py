@@ -365,4 +365,41 @@ class Workflow(unittest.TestCase):
         self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()["confirmed"],1)
         self.assertEqual(self.c.post(path,headers=self.a,json={"documents":[rows[0]]}).status_code,409)
 
+    def test_zzzzzzz_document_workspace(self):
+        import io,zipfile
+        with patch.object(main,"throttle",return_value=None):
+            email="docs-portal@example.test";pw="Strong-test-123"
+            r=self.c.post("/api/employees",headers=self.a,json={"email":email,"password":pw,"role":"stranka","clients":[self.cid]});self.assertEqual(r.status_code,200,r.text)
+            h={"Authorization":"Bearer "+self.c.post("/api/auth/login",json={"email":email,"password":pw}).json()["token"]}
+        base=f"/api/document-workspace/{self.cid}"
+        other=self.c.post("/api/clients",headers=self.a,json={"name":"Other documents","tax":"99887766"}).json()["id"]
+        otherpath=f"/api/document-workspace/{other}"
+        self.assertEqual(self.c.get("/api/document-workspace",headers=h).json()["companies"],[{"id":self.cid,"name":"Kupec"}])
+        self.assertEqual(self.c.get(otherpath,headers=h).status_code,404)
+        alien=self.c.post(otherpath+"/folders",headers=self.a,json={"name":"Private"}).json()["id"]
+        self.assertEqual(self.c.post(base+"/folders",headers=h,json={"name":"Leak","parent_id":alien}).status_code,404)
+        self.assertEqual(self.c.post(base+"/folders",headers=h,json={"name":"../escape"}).status_code,400)
+        f=self.c.post(base+"/folders",headers=h,json={"name":"2026"});self.assertEqual(f.status_code,200,f.text)
+        fid=f.json()["id"]
+        sub=self.c.post(base+"/folders",headers=h,json={"name":"December","parent_id":fid}).json()["id"]
+        content=b"%PDF-1.4 synthetic original"
+        with patch.object(main,"extract") as extract:
+            r=self.c.post(base+"/upload",headers=h,data={"folder_id":sub},files={"files":("original.pdf",content,"application/pdf")})
+            self.assertEqual(r.status_code,200,r.text);did=r.json()[0]["id"]
+            self.assertIn("error",self.c.post(base+"/upload",headers=h,data={"folder_id":sub},files={"files":("copy.pdf",content,"application/pdf")}).json()[0])
+            extract.assert_not_called()
+        self.assertEqual(self.c.post(base+"/upload",headers=h,data={"folder_id":alien},files={"files":("a.pdf",content,"application/pdf")}).status_code,404)
+        self.assertEqual(self.c.post(base+"/upload",headers=h,files={"files":("bad.exe",b"bad","application/octet-stream")}).status_code,400)
+        self.assertEqual(self.c.get(base,headers=h,params={"folder_id":sub}).json()["trail"],[{"id":fid,"name":"2026"},{"id":sub,"name":"December"}])
+        self.assertEqual(self.c.get(base+"/files/"+str(did),headers=self.headers["other"]).status_code,404)
+        self.assertEqual(self.c.get(otherpath+"/files/"+str(did),headers=self.a).status_code,404)
+        download=self.c.get(base+"/files/"+str(did),headers=self.a)
+        self.assertEqual(download.content,content);self.assertIn("attachment",download.headers["content-disposition"])
+        archive=self.c.post(base+"/zip",headers=self.a,json={"ids":[did]})
+        self.assertEqual(archive.status_code,200,archive.text[:100] if archive.status_code!=200 else "")
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as z:self.assertEqual(z.read("original.pdf"),content)
+        self.assertEqual(self.c.post(base+"/mark",headers=h,json={"ids":[did]}).status_code,403)
+        self.assertEqual(self.c.post(base+"/mark",headers=self.a,json={"ids":[did]}).json()["marked"],1)
+        self.assertTrue(self.c.get(base,headers=h,params={"folder_id":sub}).json()["documents"][0]["transferred"])
+
 if __name__=='__main__':unittest.main()

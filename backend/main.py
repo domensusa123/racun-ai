@@ -103,6 +103,29 @@ class ClientCompany(Base):
     minimax_org = Column(String, default="")
 
 
+class ClientFolder(Base):
+    __tablename__="client_folders"
+    id=Column(Integer,primary_key=True)
+    client_id=Column(Integer,ForeignKey("clients.id"),nullable=False,index=True)
+    parent_id=Column(Integer,ForeignKey("client_folders.id"),nullable=True,index=True)
+    name=Column(String(120),nullable=False)
+    created_by=Column(Integer,ForeignKey("users.id"),nullable=False)
+    created=Column(DateTime,default=datetime.utcnow,nullable=False)
+
+class ClientDocument(Base):
+    __tablename__="client_documents"
+    id=Column(Integer,primary_key=True)
+    client_id=Column(Integer,ForeignKey("clients.id"),nullable=False,index=True)
+    folder_id=Column(Integer,ForeignKey("client_folders.id"),nullable=True,index=True)
+    user_id=Column(Integer,ForeignKey("users.id"),nullable=False)
+    filename=Column(String(240),nullable=False)
+    blob=Column(LargeBinary,nullable=False)
+    size=Column(Integer,nullable=False)
+    sha=Column(String(64),nullable=False,index=True)
+    created=Column(DateTime,default=datetime.utcnow,nullable=False)
+    transferred_at=Column(DateTime,nullable=True)
+    transferred_by=Column(Integer,ForeignKey("users.id"),nullable=True)
+
 class Assignment(Base):
     __tablename__ = "client_assignments"
     user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
@@ -1094,7 +1117,7 @@ def save_company(b,s,u,c=None):
     if not values["tax"] or (b.minimax_org and not re.fullmatch(r"[0-9]+",b.minimax_org)): raise HTTPException(400,"Neveljavna davčna številka ali ID Minimax.")
     if s.query(ClientCompany).filter(ClientCompany.tax==values["tax"],ClientCompany.id!=(c.id if c else -1)).first(): raise HTTPException(409,"Davčna številka že obstaja.")
     if c:
-        if (c.tax!=values["tax"] or (c.minimax_org and c.minimax_org!=values["minimax_org"])) and s.query(Invoice).filter_by(client_id=c.id).first(): raise HTTPException(409,"Stranka že ima račune. Sprememba davčne ali Minimax ID zahteva nadzorovano migracijo.")
+        if (c.tax!=values["tax"] or (c.minimax_org and c.minimax_org!=values["minimax_org"])) and (s.query(Invoice.id).filter_by(client_id=c.id).first() or s.query(ClientDocument.id).filter_by(client_id=c.id).first()): raise HTTPException(409,"Stranka že ima dokumente. Sprememba davčne ali Minimax ID zahteva nadzorovano migracijo.")
         for k,v in values.items(): setattr(c,k,v)
     else: c=ClientCompany(**values); s.add(c)
     s.flush(); audit(s,u,"stranka_shranjena",details={"client_id":c.id}); s.commit(); return company_out(c)
@@ -1292,6 +1315,10 @@ def export_xlsx(u=Depends(me),s=Depends(db)):
     buf=io.BytesIO(); wb.save(buf)
     return Response(buf.getvalue(),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":"attachment; filename=racuni.xlsx"})
 
+
+# Private document exchange: no OCR or Minimax calls.
+from client_documents import register_document_routes
+register_document_routes(app,db,authenticated_user,ClientCompany,ClientFolder,ClientDocument,Audit,can_client,portal_company,shared,allowed_ids,write_lock)
 
 if os.path.isdir("static"):
     app.mount("/", StaticFiles(directory="static", html=True), name="static")

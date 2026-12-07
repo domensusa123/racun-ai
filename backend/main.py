@@ -45,6 +45,8 @@ class User(Base):
     totp_pending_until = Column(DateTime, nullable=True)
     totp_last = Column(Integer, nullable=True)
     recovery_hashes = Column(JSON, nullable=True)
+    factor_failures = Column(Integer, nullable=True)
+    factor_window = Column(DateTime, nullable=True)
 
 
 class Invoice(Base):
@@ -120,7 +122,7 @@ class Audit(Base):
 
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
-    additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL", "totp_secret": "TEXT", "totp_pending": "TEXT", "totp_pending_until": "TIMESTAMP", "totp_last": "INTEGER", "recovery_hashes": "JSON"},
+    additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL", "totp_secret": "TEXT", "totp_pending": "TEXT", "totp_pending_until": "TIMESTAMP", "totp_last": "INTEGER", "recovery_hashes": "JSON", "factor_failures": "INTEGER", "factor_window": "TIMESTAMP"},
                  "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "ocr_lease": "TIMESTAMP"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
@@ -257,6 +259,20 @@ def check_factor(u,code):
         return True
     return False
 
+def factor_attempt(s,u,verify):
+    now=datetime.utcnow()
+    if not u.factor_window or now-u.factor_window>=timedelta(minutes=5):
+        u.factor_window=now;u.factor_failures=0
+    if (u.factor_failures or 0)>=5:
+        raise HTTPException(429,"Preveč napačnih kod. Poskusi čez 5 minut.")
+    result=verify()
+    if result is None or result is False:
+        u.factor_failures=(u.factor_failures or 0)+1
+        s.commit()
+        return result
+    u.factor_failures=0;u.factor_window=None
+    return result
+
 def verify_session_password(s,u,password):
     version=u.session_version
     lock_auth(s,u)
@@ -273,7 +289,7 @@ def login(c: Cred, request: Request, s=Depends(db)):
             raise HTTPException(401,"Napačen e-naslov ali geslo.")
         lock_auth(s,u)
         if not u.active or not vpw(c.password,u.pw): raise HTTPException(401,"Napačen e-naslov ali geslo.")
-        if u.totp_secret and not check_factor(u,c.otp): raise HTTPException(401,"Vnesi novo 6-mestno kodo iz avtentikatorja ali obnovitveno kodo.")
+        if u.totp_secret and not factor_attempt(s,u,lambda:check_factor(u,c.otp)): raise HTTPException(401,"Vnesi novo 6-mestno kodo iz avtentikatorja ali obnovitveno kodo.")
         u.last_login=u.last_seen=datetime.utcnow()
         s.commit()
         return token(u)
@@ -303,7 +319,7 @@ def enable_2fa(b:SecurityInput,request:Request,u=Depends(authenticated_user),s=D
     with _auth_lock:
         verify_session_password(s,u,b.password)
         if u.totp_secret or not u.totp_pending or not u.totp_pending_until or u.totp_pending_until<datetime.utcnow(): raise HTTPException(409,"Ponovno začni nastavitev 2FA.")
-        counter=security.counter_for(security.unseal(SECRET,u.totp_pending),b.otp)
+        counter=factor_attempt(s,u,lambda:security.counter_for(security.unseal(SECRET,u.totp_pending),b.otp))
         if counter is None: raise HTTPException(400,"Neveljavna koda iz avtentikatorja.")
         codes,hashes=security.recovery_codes(SECRET)
         u.totp_secret=u.totp_pending;u.totp_pending=None;u.totp_pending_until=None;u.totp_last=counter;u.recovery_hashes=hashes
@@ -316,7 +332,7 @@ def disable_2fa(b:SecurityInput,request:Request,u=Depends(authenticated_user),s=
     throttle(request)
     with _auth_lock:
         verify_session_password(s,u,b.password)
-        if not u.totp_secret or not check_factor(u,b.otp): raise HTTPException(403,"Potrebuješ novo 2FA ali obnovitveno kodo.")
+        if not u.totp_secret or not factor_attempt(s,u,lambda:check_factor(u,b.otp)): raise HTTPException(403,"Potrebuješ novo 2FA ali obnovitveno kodo.")
         u.totp_secret=None;u.totp_pending=None;u.totp_pending_until=None;u.totp_last=None;u.recovery_hashes=None
         u.session_version=(u.session_version or 0)+1
         audit(s,u,"2fa_izklopljena");s.commit()
@@ -327,7 +343,7 @@ def logout_all(b:SecurityInput,request:Request,u=Depends(authenticated_user),s=D
     throttle(request)
     with _auth_lock:
         verify_session_password(s,u,b.password)
-        if u.totp_secret and not check_factor(u,b.otp): raise HTTPException(403,"Potrebuješ novo 2FA ali obnovitveno kodo.")
+        if u.totp_secret and not factor_attempt(s,u,lambda:check_factor(u,b.otp)): raise HTTPException(403,"Potrebuješ novo 2FA ali obnovitveno kodo.")
         u.session_version=(u.session_version or 0)+1
         audit(s,u,"odjava_vseh_naprav");s.commit()
         return {"ok":True}
@@ -711,6 +727,51 @@ def list_(u=Depends(me), s=Depends(db)):
     return rows
 
 
+class BulkApprovalItem(BaseModel):
+    id:int
+    revision:int
+
+class BulkApproval(BaseModel):
+    documents:list[BulkApprovalItem]=Field(min_length=1,max_length=100)
+
+def approval_key(d):
+    # The same supplier and invoice number can recur in later years; flag, do not erase.
+    supplier=tax_number((d.get("dobavitelj") or {}).get("davcna_stevilka") or (d.get("dobavitelj") or {}).get("id_ddv"))
+    number=str(d.get("stevilka_racuna") or "").strip().casefold()
+    return (supplier,number) if supplier and number else None
+
+@app.post("/api/invoices/bulk-confirm")
+def bulk_confirm(b:BulkApproval,u=Depends(me),s=Depends(db)):
+    require(u,"racunovodja")
+    write_lock(s)
+    ids=[x.id for x in b.documents]
+    if len(set(ids))!=len(ids): raise HTTPException(400,"Podvojeni izbor.")
+    selected=[]
+    for item in b.documents:
+        i=own(s,u,item.id);editable(s,i)
+        if i.revision!=item.revision: raise HTTPException(409,f"Račun #{i.id} se je spremenil. Osveži seznam.")
+        d=copy.deepcopy(i.data or {})
+        company=company_for(s,i)
+        if i.status!="pregled" or not company or kind_of(d,company)=="neznan" or validate(d) or i.warnings:
+            raise HTTPException(400,f"Račun #{i.id} zahteva posamičen pregled.")
+        if not approval_key(d): raise HTTPException(400,f"Račun #{i.id} nima popolnih identifikatorjev.")
+        selected.append((i,d))
+    # Refuse the entire batch if any same-company supplier/number repeats.
+    by_company={}
+    for i,d in selected:
+        if i.client_id not in by_company:
+            by_company[i.client_id]={}
+            for row in visible(s,u).filter(Invoice.client_id==i.client_id,Invoice.status!="arhiviran").options(defer(Invoice.file)):
+                k=approval_key(row.data or {})
+                if k: by_company[i.client_id].setdefault(k,[]).append(row.id)
+        if any(other!=i.id for other in by_company[i.client_id].get(approval_key(d),[])):
+            raise HTTPException(400,f"Račun #{i.id} je možen dvojnik. Potreben je posamičen pregled.")
+    for i,d in selected:
+        i.data=d;i.warnings=[];i.status="potrjen";i.revision+=1
+        audit(s,u,"skupinsko_potrjen",i)
+    s.commit()
+    return {"confirmed":len(selected)}
+
 class Upd(BaseModel):
     data: dict
     confirm: bool = False
@@ -1071,6 +1132,7 @@ def save_employee(b,s,u,target=None):
     if b.role not in ("admin","racunovodja","pregledovalec","zaposleni","stranka") or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",e): raise HTTPException(400,"Neveljaven e-naslov ali vloga.")
     if (not target or b.password) and len(b.password)<10: raise HTTPException(400,"Geslo mora imeti vsaj 10 znakov.")
     if target and target.id==u.id: raise HTTPException(400,"Lastnega administratorskega računa tu ne spreminjaj.")
+    if target: lock_auth(s,target)
     if s.query(User).filter(User.email==e,User.id!=(target.id if target else -1)).first(): raise HTTPException(409,"E-naslov že obstaja.")
     if b.role=="stranka" and e==os.getenv("ADMIN_EMAIL","").strip().lower(): raise HTTPException(400,"Administratorski e-naslov ni dovoljen za portal.")
     if b.role=="stranka" and (len(set(b.clients))!=1 or b.shared_access): raise HTTPException(400,"Portal zahteva eno stranko in ne dovoljuje skupnega dostopa.")

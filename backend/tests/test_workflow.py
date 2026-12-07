@@ -343,4 +343,26 @@ class Workflow(unittest.TestCase):
         self.assertTrue(any("pred datumom izdaje" in w for w in warnings))
         self.assertIsNone(dec("1e999999999"))
 
+    def test_zzzzzz_bulk_approval(self):
+        from copy import deepcopy
+        from validation import davcna_ok
+        valid=[str(n) for n in range(30000000,30000200) if davcna_ok(str(n))]
+        data=deepcopy(D);data["dobavitelj"]["davcna_stevilka"]=valid[0];data["kupec"]["davcna_stevilka"]=valid[1]
+        cr=self.c.post("/api/clients",headers=self.a,json={"name":"Bulk approval test","tax":valid[1]})
+        self.assertEqual(cr.status_code,200,cr.text);cid=cr.json()["id"]
+        rows=[]
+        for idx in range(3):
+            d=deepcopy(data);d["stevilka_racuna"]="BULK-"+str(idx if idx<2 else 1)
+            with patch.object(main,"extract",return_value=d):
+                r=self.c.post("/api/invoices",headers=self.a,data={"client_id":cid},files={"files":(f"bulk-{idx}.pdf",f"%PDF-bulk-{idx}".encode(),"application/pdf")})
+            self.assertEqual(r.status_code,200,r.text);row=r.json()[0];self.assertEqual(row["warnings"],[]);rows.append({"id":row["id"],"revision":row["revision"]})
+        path="/api/invoices/bulk-confirm"
+        self.assertEqual(self.c.post(path,headers=self.headers["reader"],json={"documents":[rows[0]]}).status_code,403)
+        self.assertEqual(self.c.post(path,headers=self.a,json={"documents":rows[:2]}).status_code,400)
+        with main.SessionLocal() as s:
+            self.assertEqual(s.get(main.Invoice,rows[0]["id"]).status,"pregled")
+        r=self.c.post(path,headers=self.a,json={"documents":[rows[0]]})
+        self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()["confirmed"],1)
+        self.assertEqual(self.c.post(path,headers=self.a,json={"documents":[rows[0]]}).status_code,409)
+
 if __name__=='__main__':unittest.main()

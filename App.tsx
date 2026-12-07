@@ -119,6 +119,9 @@ export default function App() {
   const [month, setMonth] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("");
   const [docUrl, setDocUrl] = useState("");
+  const [suggestion,setSuggestion]=useState<{id:number;name:string;tax:string;kind:string}|null>(null);
+  const [kindFilter,setKindFilter]=useState("");
+  const [backgroundOCR,setBackgroundOCR]=useState(true);
   const [companyForm, setCompanyForm] = useState<any>({name:"",tax:"",registration:"",address:"",contact:"",minimax_org:""});
   const [employeeForm, setEmployeeForm] = useState<any>({email:"",display_name:"",password:"",role:"zaposleni",active:true,clients:[]});
   const [nameEdit, setNameEdit] = useState<{id:number;value:string}|null>(null);
@@ -202,6 +205,13 @@ export default function App() {
 
   useEffect(() => { if (tok && tab === "minimax") loadDash(); }, [tab, tok]);
 
+  useEffect(()=>{
+    let active=true; setSuggestion(null);
+    if(tok && sel && !sel.client_id && sel.status==="pregled" && !dirty)
+      api(`/invoices/${sel.id}/client-suggestion`).then(r=>r.json()).then(r=>{if(active)setSuggestion(r.suggestion);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[tok,sel?.id,sel?.revision,sel?.status,dirty]);
+
   const auth = async (kind: "login" | "register") => {
     try {
       const r = await fetch(`/api/auth/${kind}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: em, password: pw, code }) });
@@ -233,6 +243,7 @@ export default function App() {
             const body = new FormData();
             if (item.client) body.append("client_id", item.client);
             body.append("files", item.file);
+            if(backgroundOCR) body.append("defer_ocr","true");
             const [result] = await (await api("/invoices", { method: "POST", body })).json();
             if (result.error) throw new Error(result.error);
             invoice = result;
@@ -354,8 +365,8 @@ export default function App() {
   const canPush = !!prev && !blocked && (!needPartner || choice.create || !!choice.id);
   const latest = sel ? list.find(i=>i.id===sel.id) : undefined;
   const stale = !!(sel && latest && (latest.revision>sel.revision || (latest.revision===sel.revision && latest.stanje!==sel.stanje)));
-  const locked = stale || !canEdit || ["Osnutek v Minimaxu","Preveri prenos","Arhiviran","V obdelavi"].includes(sel?.stanje || "");
-  const filtered = list.filter(i => (!clientId || String(i.client_id)===clientId) && (!statusFilter || i.stanje===statusFilter) && (!month || i.created.startsWith(month)) && (!employeeFilter || String(i.user_id)===employeeFilter) && (!search || [i.filename,get(i.data,"dobavitelj.naziv"),get(i.data,"kupec.naziv"),get(i.data,"stevilka_racuna")].join(" ").toLowerCase().includes(search.toLowerCase())));
+  const locked = stale || !canEdit || ["Osnutek v Minimaxu","Preveri prenos","Arhiviran","V obdelavi","Čaka na OCR"].includes(sel?.stanje || "");
+  const filtered = list.filter(i => (!kindFilter || i.vrsta===kindFilter) && (!clientId || String(i.client_id)===clientId) && (!statusFilter || i.stanje===statusFilter) && (!month || i.created.startsWith(month)) && (!employeeFilter || String(i.user_id)===employeeFilter) && (!search || [i.filename,get(i.data,"dobavitelj.naziv"),get(i.data,"kupec.naziv"),get(i.data,"stevilka_racuna")].join(" ").toLowerCase().includes(search.toLowerCase())));
   const selectedDocuments = filtered.filter(invoice => checked.has(invoice.id));
   const allVisibleChecked = filtered.length > 0 && selectedDocuments.length === filtered.length;
   const toggleVisibleDocuments = () => {
@@ -499,7 +510,7 @@ export default function App() {
           </section>)}
 
         {tab === "racuni" && (<>
-          <div className={`${card} p-4 grid sm:grid-cols-3 gap-3`}><input className={inp} placeholder="Išči račun, kupca, dobavitelja" value={search} onChange={e=>setSearch(e.target.value)}/><select className={inp} value={clientId} onChange={e=>setClientId(e.target.value)}><option value="">Vse stranke / uvoz brez stranke</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select className={inp} value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">Vsi statusi</option>{Array.from(new Set(list.map(i=>i.stanje))).map(x=><option key={x}>{x}</option>)}</select><input className={inp} type="month" value={month} onChange={e=>setMonth(e.target.value)}/><select className={inp} value={employeeFilter} onChange={e=>setEmployeeFilter(e.target.value)}><option value="">Vsi zaposleni</option>{team.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select><button className={btnS} onClick={downloadCsv}>Izvoz Excel (.xlsx)</button></div>
+          <div className={`${card} p-4 grid sm:grid-cols-3 gap-3`}><input className={inp} placeholder="Išči račun, kupca, dobavitelja" value={search} onChange={e=>setSearch(e.target.value)}/><select className={inp} value={clientId} onChange={e=>setClientId(e.target.value)}><option value="">Vse stranke / samodejni predlog</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select className={inp} value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">Vsi statusi</option>{Array.from(new Set(list.map(i=>i.stanje))).map(x=><option key={x}>{x}</option>)}</select><input className={inp} type="month" value={month} onChange={e=>setMonth(e.target.value)}/><select className={inp} value={employeeFilter} onChange={e=>setEmployeeFilter(e.target.value)}><option value="">Vsi zaposleni</option>{team.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select><select aria-label="Vrsta računa" className={inp} value={kindFilter} onChange={e=>setKindFilter(e.target.value)}><option value="">Vse vrste računov</option><option value="prejeti">Prejeti</option><option value="izdani">Izdani</option><option value="neznan">Nerazvrščeni</option></select><button className={btnS} onClick={downloadCsv}>Izvoz Excel (.xlsx)</button></div>
           <div><h1 className="text-2xl font-bold tracking-tight">Računi</h1><p className="text-sm text-slate-500 mt-1">Naložite račun, preverite podatke in ga prenesite v Minimax.</p></div>
           <section
             onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
@@ -512,9 +523,11 @@ export default function App() {
               <label className={btnP}><Ico n="file" c="w-4 h-4" />Izberi datoteke<input hidden type="file" multiple accept="application/pdf,image/*" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
               <label className={btnS}><Ico n="camera" c="w-4 h-4" />Fotografiraj<input hidden type="file" accept="image/*" capture="environment" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
             </div>
+            <label className="mt-4 inline-flex items-center gap-2 text-sm"><input type="checkbox" checked={backgroundOCR} disabled={batchActive} onChange={e=>setBackgroundOCR(e.target.checked)}/> OCR na strežniku po nalaganju</label>
+            {backgroundOCR&&<p className="text-xs text-slate-500 mt-1">Ko so vsi dokumenti sprejeti, lahko zapreš brskalnik. Rezultati se prikažejo v seznamu računov.</p>}
             {batch.length > 0 && <div className="mt-4 text-sm">
-              <p role="status">Prebranih {batch.filter(item => item.state === "done").length} od {batch.length}
-                {batchActive && " · Med branjem pustite zavihek odprt."}</p>
+              <p role="status">{backgroundOCR ? "Sprejetih na strežnik" : "Prebranih"} {batch.filter(item => item.state === "done").length} od {batch.length}
+                {batchActive && " · Med nalaganjem pustite zavihek odprt."}</p>
               {batch.map((item, index) => item.state === "failed" && <div key={index} className="mt-2">
                 <span>{item.file.name} — {item.error}</span>{" "}
                 <button className={btnS} disabled={batchActive || !canEdit} onClick={() => processBatch(batch, [index])}>Poskusi ponovno</button>
@@ -569,13 +582,14 @@ export default function App() {
                     <div className="mb-1 flex items-center gap-2 font-semibold"><Ico n="alert" c="w-4 h-4" />Za pregled</div>
                     <ul className="list-disc space-y-0.5 pl-5">{sel.warnings.map(w => <li key={w}>{w}</li>)}</ul>
                   </div>)}
+                {canEdit && !sel.client_id && !locked && !dirty && suggestion && <div className="rounded-lg border border-blue-200 bg-blue-50 text-blue-900 p-3 space-y-2"><p className="font-semibold">Predlagana poslovna stranka: {suggestion.name}</p><p className="text-sm">Davčna številka: {suggestion.tax}. Pred dodelitvijo preveri original in kupca/dobavitelja.</p><button className={btnP} disabled={busy} onClick={async()=>{if(!window.confirm("Potrjuješ dodelitev dokumenta tej stranki?"))return;setBusy(true);try{const result=await (await jpost(`/invoices/${sel.id}/assign`,{client_id:suggestion.id,revision:sel.revision})).json();setSel(result);setSuggestion(null);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}}}>Potrdi predlagano stranko</button></div>}
                 {admin && !sel.client_id && !locked && clients.length>0 && <select className={inp} defaultValue="" onChange={async e=>{if(!e.target.value)return;try{setSel(await (await jpost(`/invoices/${sel.id}/assign`,{client_id:Number(e.target.value),revision:sel.revision})).json());await load();}catch(e:any){setMsg(e.message);}}}><option value="">Dodeli obstoječi račun poslovni stranki</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>}
                 <div className="grid gap-4 xl:grid-cols-2 items-start">
                 {docUrl&&<div className="rounded-xl overflow-hidden border border-slate-200"><p className="p-2 text-sm font-semibold">Originalni dokument</p>{sel.mime==="application/pdf"?<iframe title="Originalni račun" src={docUrl} className="w-full h-[620px]"/>:<img src={docUrl} alt="Originalni račun" className="max-h-[450px] w-full object-contain"/>}</div>}
                 <div className="grid gap-4 sm:grid-cols-2">
                   {FIELDS.map(([p, l]) => (
                     <div key={p}><label className={lbl}>{l}</label>
-                      <input className={inp} value={String(get(d, p))} disabled={locked||busy} onChange={e => {setDirty(true);setPrev(null);setSel({ ...sel, data: set(sel.data, p, e.target.value) });}} />{d.ocr_polja?.[p]&&<p className="text-xs text-slate-500">AI ocena: {d.ocr_polja[p].zaupanje} · stran {d.ocr_polja[p].stran||"?"}</p>}</div>))}
+                      <input className={inp} value={String(get(d, p))} disabled={locked||busy} onChange={e => {setDirty(true);setPrev(null);setSel({ ...sel, data: set(sel.data, p, e.target.value) });}} />{d.ocr_polja?.[p]&&<p className="text-xs text-slate-500">AI ocena: {d.ocr_polja[p].zaupanje} · stran {d.ocr_polja[p].stran||"?"}{d.ocr_polja[p].izvor && <span className="block break-words">Vir po oceni AI: {String(d.ocr_polja[p].izvor)}</span>}</p>}</div>))}
                 </div>
                 </div>
                 <div className="grid gap-3 rounded-2xl bg-slate-50 p-4 dark:bg-slate-800/50 sm:grid-cols-3">

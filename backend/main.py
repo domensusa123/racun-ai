@@ -52,6 +52,7 @@ class Invoice(Base):
     data, warnings = Column(JSON), Column(JSON)
     status = Column(String, default="pregled")
     created = Column(DateTime, default=datetime.utcnow)
+    ocr_lease = Column(DateTime, nullable=True)
 
 
 class Push(Base):                       # vsak poskus prenosa računa v Minimax
@@ -115,7 +116,7 @@ def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
     Base.metadata.create_all(engine)
     additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
-                 "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL"}}
+                 "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "ocr_lease": "TIMESTAMP"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
         for table, columns in additions.items():
@@ -317,13 +318,28 @@ def kind_of(d, company=None):
     return "izdani" if t("dobavitelj") == ownt else "prejeti" if t("kupec") == ownt else "neznan"
 
 
+def suggest_client(s, u, d):
+    """Only exact, valid tax matches. Do not expose inaccessible client identities."""
+    taxes = {tax_number((d.get(p) or {}).get("davcna_stevilka") or (d.get(p) or {}).get("id_ddv")) for p in ("dobavitelj","kupec")}
+    taxes = {t for t in taxes if davcna_ok(t)}
+    if not taxes:
+        return None
+    matches = [c for c in s.query(ClientCompany).all() if tax_number(c.tax) in taxes]
+    if len(matches) != 1:
+        return None
+    c = matches[0]
+    if not shared(u) and c.id not in allowed_ids(s,u):
+        return None
+    return {"id": c.id, "name": c.name, "tax": c.tax, "kind": kind_of(d,c)}
+
+
 def company_for(s,i):
     return s.get(ClientCompany,i.client_id) if i.client_id else None
 
 
 def out(i, s):
     last = s.query(Push).filter_by(invoice_id=i.id).order_by(Push.id.desc()).first()
-    stanje = {"arhiviran":"Arhiviran","ocr_napaka":"Napaka OCR","obdelava":"V obdelavi"}.get(i.status)
+    stanje = {"arhiviran":"Arhiviran","ocr_napaka":"Napaka OCR","obdelava":"V obdelavi","ocr_caka":"Čaka na OCR"}.get(i.status)
     stanje = stanje or ("Osnutek v Minimaxu" if last and last.status == "ok" else "Preveri prenos" if last and last.status in ("pending","unknown") else "Napaka" if last else "Pripravljen za prenos" if i.status == "potrjen" else "Čaka na pregled")
     owner = s.get(User, i.user_id) if i.user_id is not None else None
     return {"user_name": owner.display_name if owner else "", "id":i.id,"filename":i.filename,"mime":i.mime,"status":i.status,"warnings":i.warnings or [],"data":i.data or {},"created":i.created.isoformat(),"vrsta":kind_of(i.data or {},company_for(s,i)),"stanje":stanje,"client_id":i.client_id,"user_id":i.user_id,"revision":i.revision,"napaka":last.error if last else None,"minimax_id":last.minimax_id if last and last.status == "ok" else None}
@@ -344,14 +360,14 @@ def check_revision(i,revision):
 
 
 def editable(s,i):
-    if i.status in ("arhiviran","obdelava") or s.query(Push).filter(Push.invoice_id==i.id,Push.status.in_(["ok","pending","unknown"])).first(): raise HTTPException(409,"Račun je zaklenjen.")
+    if i.status in ("arhiviran","obdelava","ocr_caka") or s.query(Push).filter(Push.invoice_id==i.id,Push.status.in_(["ok","pending","unknown"])).first(): raise HTTPException(409,"Račun je zaklenjen.")
 
 
 @app.post("/api/invoices")
-def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(None), u=Depends(me), s=Depends(db)):
+def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(None), defer_ocr: bool = Form(False), u=Depends(me), s=Depends(db)):
     require(u,"racunovodja","zaposleni")
     if client_id is not None: can_client(s,u,client_id)
-    if client_id is None and u.role == "zaposleni" and not shared(u): raise HTTPException(400,"Najprej izberi dodeljeno poslovno stranko.")
+    if client_id is None and u.role == "zaposleni" and not shared(u) and not defer_ocr: raise HTTPException(400,"Najprej izberi dodeljeno poslovno stranko.")
     if len(files) > MAX_FILES: raise HTTPException(400, f"Največ {MAX_FILES} datotek naenkrat.")
     start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     today = s.query(func.count(Invoice.id)).filter(Invoice.user_id == u.id, Invoice.created >= start).scalar()
@@ -366,14 +382,89 @@ def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(Non
             res.append({"filename": f.filename, "error": f"Ta dokument je že obdelan (račun št. {prev.invoice_id})."}); continue
         if len(b) > MAX_BYTES or not mime:
             res.append({"filename": f.filename, "error": f"Nepodprta ali prevelika datoteka (PDF, JPG, PNG, WEBP do {MAX_FILE_MB} MB)."}); continue
-        i = Invoice(user_id=u.id,client_id=client_id,filename=os.path.basename(f.filename or "racun")[:200],mime=mime,file=b,data={},warnings=[],status="obdelava")
+        i = Invoice(user_id=u.id,client_id=client_id,filename=os.path.basename(f.filename or "racun")[:200],mime=mime,file=b,data={},warnings=[],status="ocr_caka" if defer_ocr else "obdelava")
         s.add(i); s.flush(); s.add(DocHash(user_id=u.id,sha=sha,invoice_id=i.id)); audit(s,u,"nalozen",i); s.commit()
+        if defer_ocr:
+            res.append(out(i,s)); continue
         try:
             d = extract(b,mime); i.data=d; i.warnings=validate(d); i.status="pregled"; audit(s,u,"ocr_uspel",i)
         except Exception:
             i.status="ocr_napaka"; i.warnings=["AI obdelava ni uspela. Original je shranjen; poskusi ponovno."]; audit(s,u,"ocr_napaka",i)
         s.commit(); res.append(out(i,s))
     return res
+
+
+@app.get("/api/invoices/{iid}/client-suggestion")
+def client_suggestion(iid:int,u=Depends(me),s=Depends(db)):
+    i=own(s,u,iid)
+    return {"suggestion": suggest_client(s,u,i.data or {}) if i.client_id is None and i.status=="pregled" else None}
+
+
+# Durable queue: accepted originals are saved in the DB before OCR.
+# A lease makes competing workers safe and permits recovery after restart.
+def process_queued_invoice():
+    with SessionLocal() as s:
+        now = datetime.utcnow()
+        expired = now - timedelta(minutes=20)
+        candidate = s.query(Invoice.id).filter(or_(Invoice.status=="ocr_caka",
+            (Invoice.status=="obdelava") & (Invoice.ocr_lease < expired))).order_by(Invoice.id).first()
+        if not candidate:
+            return False
+        iid = candidate[0]
+        updated = s.query(Invoice).filter(Invoice.id==iid,or_(Invoice.status=="ocr_caka",
+            (Invoice.status=="obdelava") & (Invoice.ocr_lease < expired))).update(
+            {Invoice.status:"obdelava",Invoice.ocr_lease:now,Invoice.revision:Invoice.revision+1},synchronize_session=False)
+        s.commit()
+        if updated != 1:
+            return True
+        i = s.get(Invoice,iid)
+        u = s.get(User,i.user_id)
+        permitted = bool(u and u.active and u.role in ("admin","racunovodja","zaposleni") and
+            (i.client_id is None or shared(u) or i.client_id in allowed_ids(s,u)))
+        blob, mime = i.file, i.mime
+    try:
+        if not permitted:
+            raise ValueError("Access changed")
+        d = extract(blob,mime)
+        w, state = validate(d), "pregled"
+    except Exception:
+        d,w,state = {},["AI obdelava ni uspela. Original je shranjen; poskusi ponovno."],"ocr_napaka"
+    with SessionLocal() as s:
+        i = s.get(Invoice,iid)
+        if i is not None and i.status=="obdelava" and i.ocr_lease==now:
+            updated = s.query(Invoice).filter_by(id=iid,status="obdelava",ocr_lease=now).update(
+                {Invoice.data:d,Invoice.warnings:w,Invoice.status:state,Invoice.ocr_lease:None,Invoice.revision:Invoice.revision+1},synchronize_session=False)
+            if updated:
+                u=s.get(User,i.user_id)
+                if u: audit(s,u,"ocr_uspel" if state=="pregled" else "ocr_napaka",i)
+            s.commit()
+    return True
+
+
+_queue_stop = threading.Event()
+_queue_thread = None
+
+def _queue_loop():
+    while not _queue_stop.is_set():
+        try:
+            worked = process_queued_invoice()
+        except Exception:
+            worked = False
+        if not worked: _queue_stop.wait(3)
+
+
+@app.on_event("startup")
+def start_ocr_worker():
+    global _queue_thread
+    if _queue_thread and _queue_thread.is_alive(): return
+    _queue_stop.clear()
+    _queue_thread = threading.Thread(target=_queue_loop,daemon=True,name="ocr-queue")
+    _queue_thread.start()
+
+
+@app.on_event("shutdown")
+def stop_ocr_worker():
+    _queue_stop.set()
 
 
 @app.get("/api/invoices")
@@ -407,7 +498,7 @@ def update(iid: int, b: Upd, u=Depends(me), s=Depends(db)):
 @app.delete("/api/invoices/{iid}")
 def delete(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
     require(u,"racunovodja"); write_lock(s); i=own(s,u,iid); check_revision(i,revision)
-    if i.status=="obdelava": raise HTTPException(409,"Račun je v obdelavi.")
+    if i.status in ("obdelava","ocr_caka"): raise HTTPException(409,"Račun je v obdelavi.")
     if s.query(Push).filter(Push.invoice_id==iid,Push.status.in_(["pending","unknown"])).first(): raise HTTPException(409,"Najprej razreši prenos.")
     i.status="arhiviran"; i.revision+=1; audit(s,u,"arhiviran",i); s.commit(); return {"ok":True}
 
@@ -436,7 +527,7 @@ def delete_documents(documents: list[DeleteDocument], u=Depends(me), s=Depends(d
         raise HTTPException(404, "Eden od dokumentov ni več dostopen. Osveži seznam.")
     for row in rows:
         check_revision(row, selected[row.id].revision)
-        if row.created.isoformat() != selected[row.id].created or row.status == "obdelava":
+        if row.created.isoformat() != selected[row.id].created or row.status in ("obdelava","ocr_caka"):
             raise HTTPException(409, f"Dokument #{row.id} se je spremenil ali je v obdelavi.")
     transfers = s.query(Push).filter(Push.invoice_id.in_(ids))
     if transfers.filter(Push.status.in_(["pending", "unknown"])).first():
@@ -465,8 +556,11 @@ class AssignInvoice(BaseModel):
 
 @app.post("/api/invoices/{iid}/assign")
 def assign_invoice(iid:int,b:AssignInvoice,u=Depends(me),s=Depends(db)):
-    require(u); write_lock(s); i=own(s,u,iid); check_revision(i,b.revision); editable(s,i); can_client(s,u,b.client_id)
+    require(u,"racunovodja","zaposleni"); write_lock(s); i=own(s,u,iid); check_revision(i,b.revision); editable(s,i); can_client(s,u,b.client_id)
     if i.client_id is not None: raise HTTPException(409,"Račun že ima poslovno stranko.")
+    if u.role!="admin":
+        suggestion=suggest_client(s,u,i.data or {})
+        if not suggestion or suggestion["id"]!=b.client_id: raise HTTPException(403,"Dodelitev mora potrditi administrator.")
     i.client_id=b.client_id; i.status="pregled"; i.revision+=1; audit(s,u,"stranka_dodeljena",i); s.commit(); return out(i,s)
 
 

@@ -1,3 +1,9 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@media (max-width: 1023px) {
+  input:not([type=checkbox]), select, textarea { font-size: 16px; }
+  button, label:has(input[type=file]) { min-height: 44px; }
+  iframe { max-height: 55vh; }
+}

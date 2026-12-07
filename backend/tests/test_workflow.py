@@ -181,6 +181,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(r.status_code,200,r.text); row=r.json()[0]; iid=row["id"]
             self.assertEqual(row["status"],"ocr_caka")
             extract.assert_not_called()
+            self.assertEqual(self.c.get(f"/api/invoices/{iid}/export",headers=self.a).status_code,409)
             self.assertEqual(self.c.get(f"/api/invoices/{iid}/document",headers=self.a).content,b"%PDF-queue-test")
             self.assertEqual(self.c.get(f"/api/invoices/{iid}/client-suggestion",headers=self.headers["other"]).status_code,404)
             self.assertTrue(main.process_queued_invoice())

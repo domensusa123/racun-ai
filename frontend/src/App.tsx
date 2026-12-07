@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from "react";
+import MultiPageScan from "./MultiPageScan";
 
 const MAX_BATCH = 50;
 type UploadItem = {
@@ -277,7 +278,7 @@ export default function App() {
       if (generation === batchGeneration.current) processing.current = false;
     }
   };
-  const upload = (files: FileList | null) => {
+  const upload = (files: FileList | File[] | null) => {
     if (!files?.length || processing.current || !canEdit) return;
     if (files.length > MAX_BATCH) {
       setMsg(`Izberite največ ${MAX_BATCH} datotek naenkrat.`);
@@ -412,6 +413,7 @@ export default function App() {
   };
   const downloadSelected = async () => {
     if (downloading || !selectedDocuments.length) return;
+    if(selectedDocuments.some(i=>["ocr_caka","obdelava"].includes(i.status))){setMsg("Izvoz je mogoč po končanem OCR vseh izbranih računov.");return;}
     setDownloading(true);
     setMsg("");
     try {
@@ -548,6 +550,7 @@ export default function App() {
               <label className={btnP}><Ico n="file" c="w-4 h-4" />Izberi datoteke<input hidden type="file" multiple accept="application/pdf,image/*" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
               <label className={btnS}><Ico n="camera" c="w-4 h-4" />Fotografiraj<input hidden type="file" accept="image/*" capture="environment" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
             </div>
+            {canEdit&&<MultiPageScan key={tok} disabled={batchActive||!canEdit} onPDF={pdf=>{upload([pdf]);}}/>}
             <label className="mt-4 inline-flex items-center gap-2 text-sm"><input type="checkbox" checked={backgroundOCR} disabled={batchActive} onChange={e=>setBackgroundOCR(e.target.checked)}/> OCR na strežniku po nalaganju</label>
             {backgroundOCR&&<p className="text-xs text-slate-500 mt-1">Ko so vsi dokumenti sprejeti, lahko zapreš brskalnik. Rezultati se prikažejo v seznamu računov.</p>}
             {batch.length > 0 && <div className="mt-4 text-sm">

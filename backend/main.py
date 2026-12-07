@@ -487,7 +487,7 @@ def supplier_tax(d):
 def review_hints(iid:int,u=Depends(me),s=Depends(db)):
     i=own(s,u,iid); d=i.data or {}
     tax=supplier_tax(d)
-    if not tax or i.client_id is None or i.status not in ("pregled","potrjen"):
+    if not tax or i.client_id is None or i.status not in ("pregled","potrjen") or kind_of(d,company_for(s,i))=="neznan":
         return {"hints":[]}
     def at(data,path):
         v=data
@@ -870,6 +870,7 @@ def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
 @app.get("/api/invoices/{iid}/export")
 def export(iid: int, u=Depends(me), s=Depends(db), include_json: bool = True):
     i = own(s, u, iid)
+    if i.status in ("ocr_caka","obdelava"): raise HTTPException(409,"Počakaj na končan OCR pred izvozom XML.")
     base = re.sub(r"[^A-Za-z0-9._-]", "_", re.sub(r"\.[^.]+$", "", i.filename)) or "racun"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:

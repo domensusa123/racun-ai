@@ -60,7 +60,10 @@ jobs:
       - name: Backup and restore synthetic database
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y postgresql-client
+          sudo apt-get install -y postgresql-client-16
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          pg_dump --version
+          pg_restore --version
           archive=$(scripts/backup-postgres.sh "$RUNNER_TEMP/racun-backups")
           createdb racun_restore
           pg_restore --exit-on-error --no-owner --no-acl -d racun_restore "$archive"

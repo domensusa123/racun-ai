@@ -6,8 +6,10 @@ from decimal import Decimal, InvalidOperation
 
 def dec(value):
     try:
-        d = Decimal(str(value).replace(',', '.'))
-        return d if d.is_finite() else None
+        raw=str(value).strip().replace(',', '.')
+        if len(raw)>100: return None
+        d=Decimal(raw)
+        return d if d.is_finite() and (not d or -12<=d.adjusted()<=15) else None
     except (InvalidOperation, ValueError, TypeError):
         return None
 
@@ -49,6 +51,12 @@ def normalize(d):
 def validate(d):
     normalize(d)
     w = []
+    info=d.get('ocr_polja')
+    if isinstance(info,dict):
+        if info.get('vec_racunov') is True: w.append('Dokument morda vsebuje več samostojnih računov. Loči dokumente pred potrditvijo.')
+        for path,metadata in info.items():
+            if isinstance(metadata,dict) and metadata.get('zaupanje')=='nizko' and path in ('dobavitelj.iban','dobavitelj.davcna_stevilka','kupec.davcna_stevilka','datum_racuna','datum_storitve','datum_zapadlosti','stevilka_racuna','skupaj_neto','skupaj_ddv','skupaj_bruto'):
+                w.append('Nizka zanesljivost OCR: '+path+'.')
     for key, label in [('stevilka_racuna','številka računa'),('datum_racuna','datum izdaje'),('datum_storitve','datum storitve'),('datum_zapadlosti','datum zapadlosti'),('valuta','valuta')]:
         if not d.get(key): w.append('Manjka '+label+'.')
     for key in ('datum_racuna','datum_storitve','datum_dobave','datum_zapadlosti','datum_prejema'):
@@ -63,6 +71,12 @@ def validate(d):
         if not p.get('davcna_stevilka'): w.append('Manjka davčna številka: '+key+'.')
         elif str(p.get('drzava') or 'SI').upper()=='SI' and not davcna_ok(p['davcna_stevilka']): w.append('Neveljavna slovenska davčna številka: '+key+'.')
         if p.get('iban') and not iban_ok(p['iban']): w.append('Neveljavna kontrolna številka ali oblika IBAN: '+key+'.')
+    try:
+        issued=date.fromisoformat(d.get('datum_racuna') or '')
+        due=date.fromisoformat(d.get('datum_zapadlosti') or '')
+        if due<issued: w.append('Datum zapadlosti je pred datumom izdaje; preveri original.')
+    except (ValueError,TypeError): pass
+    if d.get('valuta') and not re.fullmatch(r'[A-Z]{3}',str(d['valuta'])): w.append('Neveljavna oblika valute; uporabi tričrkovno oznako.')
     if not d['dobavitelj'].get('iban'): w.append('IBAN dobavitelja ni naveden; preveri original.')
     n,v,b = [dec(d.get(k)) for k in ('skupaj_neto','skupaj_ddv','skupaj_bruto')]
     tol=Decimal('0.02')

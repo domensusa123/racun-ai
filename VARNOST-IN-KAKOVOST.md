@@ -1,0 +1,6 @@
+# Dodatna nadgradnja
+- Prostovoljna 2FA s časovno osnovanimi kodami (TOTP) za zaposlene in portal; vklop v zavihku Varnost. Ključ v bazi je šifriran z ločenim izpeljanim ključem iz JWT_SECRET; ne rotiraj JWT_SECRET brez načrta za ponovno nastavitev 2FA. Obnovitvene kode so prikazane le enkrat, shranjene kot HMAC; ponovno uporabljena koda je zavrnjena. Vklop/izklop in odjava vseh naprav razveljavijo obstoječe seje. Ni obveznega vklopa za stare račune. Administrator ne more odstraniti 2FA zgolj s ponastavitvijo gesla. Če izgubiš avtentikator in vse obnovitvene kode, ni samopostrežne obnovitve.
+- OCR opozori na nizko zanesljivost ključnih polj, možnih več računov v enem dokumentu, zapadlost pred izdajo ter obliko valute. Ekstremni zneski so zavrnjeni pri preverjanju. To ni zagotovilo pravilnosti OCR; računovodja preveri original.
+- Minimax API in eSLOG ostajata nespremenjena. Produkcijske baze ne spreminjamo pred testi. Brezplačna baza zahteva ločeno preverjeno varnostno kopijo in načrt podaljšanja.
+
+- Omejitev na pet napačnih 2FA poskusov v petminutnem oknu na ravni računa, shranjeno v bazi. Dodatno skupinsko potrjevanje samo brez opozoril in z dodeljeno stranko, ob zaznanem možnem dvojniku ali spremembi revizije se zavrne celoten paket; nič se ne knjiži samodejno.

@@ -300,4 +300,106 @@ class Workflow(unittest.TestCase):
         self.assertEqual(sum("id" in row for row in rows),1,rows)
         self.assertEqual(sum("error" in row for row in rows),3,rows)
 
+    def test_zzzzz_two_factor_security(self):
+        import security
+        from time import time
+        self.assertEqual(security.code_at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",1,8),"94287082")
+        with patch.object(main,"throttle",return_value=None):
+            email="2fa-test@example.test";pw="Strong-test-123"
+            r=self.c.post("/api/employees",headers=self.a,json={"email":email,"password":pw,"role":"stranka","clients":[self.cid]})
+            self.assertEqual(r.status_code,200,r.text)
+            def login(otp=""):
+                return self.c.post("/api/auth/login",json={"email":email,"password":pw,"otp":otp})
+            initial=login();self.assertEqual(initial.status_code,200)
+            h={"Authorization":"Bearer "+initial.json()["token"]}
+            self.assertEqual(self.c.post("/api/security/setup",headers=h,json={"password":"wrong"}).status_code,403)
+            setup=self.c.post("/api/security/setup",headers=h,json={"password":pw});self.assertEqual(setup.status_code,200,setup.text)
+            secret=setup.json()["secret"];otp=security.code_at(secret,int(time()//30))
+            enabled=self.c.post("/api/security/enable",headers=h,json={"password":pw,"otp":otp});self.assertEqual(enabled.status_code,200,enabled.text)
+            self.assertEqual(self.c.get("/api/security",headers=h).status_code,401)
+            self.assertEqual(login().status_code,401);self.assertEqual(login(otp).status_code,401)
+            codes=enabled.json()["recovery_codes"];self.assertEqual(len(codes),10)
+            valid=login(codes[0]);self.assertEqual(valid.status_code,200,valid.text)
+            self.assertEqual(login(codes[0]).status_code,401)
+            h={"Authorization":"Bearer "+valid.json()["token"]}
+            self.assertEqual(self.c.get("/api/security",headers=h).json(),{"enabled":True,"recovery_remaining":9})
+            with main.SessionLocal() as s:
+                u=s.query(main.User).filter_by(email=email).one()
+                self.assertNotEqual(u.totp_secret,secret);self.assertNotIn(codes[1],u.recovery_hashes)
+            disabled=self.c.post("/api/security/disable",headers=h,json={"password":pw,"otp":codes[1]});self.assertEqual(disabled.status_code,200,disabled.text)
+            self.assertEqual(self.c.get("/api/security",headers=h).status_code,401)
+            again=login();self.assertEqual(again.status_code,200)
+            h={"Authorization":"Bearer "+again.json()["token"]}
+            self.assertEqual(self.c.post("/api/security/logout-all",headers=h,json={"password":pw}).status_code,200)
+            self.assertEqual(self.c.get("/api/security",headers=h).status_code,401)
+
+    def test_quality_warnings(self):
+        from copy import deepcopy
+        from validation import dec
+        d=deepcopy(D);d["datum_zapadlosti"]="2026-01-01";d["ocr_polja"]={"dobavitelj.iban":{"zaupanje":"nizko"},"vec_racunov":True}
+        warnings=validate(d)
+        self.assertTrue(any("Nizka zanesljivost OCR" in w for w in warnings))
+        self.assertTrue(any("več samostojnih računov" in w for w in warnings))
+        self.assertTrue(any("pred datumom izdaje" in w for w in warnings))
+        self.assertIsNone(dec("1e999999999"))
+
+    def test_zzzzzz_bulk_approval(self):
+        from copy import deepcopy
+        from validation import davcna_ok
+        valid=[str(n) for n in range(30000000,30000200) if davcna_ok(str(n))]
+        data=deepcopy(D);data["dobavitelj"]["davcna_stevilka"]=valid[0];data["kupec"]["davcna_stevilka"]=valid[1]
+        cr=self.c.post("/api/clients",headers=self.a,json={"name":"Bulk approval test","tax":valid[1]})
+        self.assertEqual(cr.status_code,200,cr.text);cid=cr.json()["id"]
+        rows=[]
+        for idx in range(3):
+            d=deepcopy(data);d["stevilka_racuna"]="BULK-"+str(idx if idx<2 else 1)
+            with patch.object(main,"extract",return_value=d):
+                r=self.c.post("/api/invoices",headers=self.a,data={"client_id":cid},files={"files":(f"bulk-{idx}.pdf",f"%PDF-bulk-{idx}".encode(),"application/pdf")})
+            self.assertEqual(r.status_code,200,r.text);row=r.json()[0];self.assertEqual(row["warnings"],[]);rows.append({"id":row["id"],"revision":row["revision"]})
+        path="/api/invoices/bulk-confirm"
+        self.assertEqual(self.c.post(path,headers=self.headers["reader"],json={"documents":[rows[0]]}).status_code,403)
+        self.assertEqual(self.c.post(path,headers=self.a,json={"documents":rows[:2]}).status_code,400)
+        with main.SessionLocal() as s:
+            self.assertEqual(s.get(main.Invoice,rows[0]["id"]).status,"pregled")
+        r=self.c.post(path,headers=self.a,json={"documents":[rows[0]]})
+        self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()["confirmed"],1)
+        self.assertEqual(self.c.post(path,headers=self.a,json={"documents":[rows[0]]}).status_code,409)
+
+    def test_zzzzzzz_document_workspace(self):
+        import io,zipfile
+        with patch.object(main,"throttle",return_value=None):
+            email="docs-portal@example.test";pw="Strong-test-123"
+            r=self.c.post("/api/employees",headers=self.a,json={"email":email,"password":pw,"role":"stranka","clients":[self.cid]});self.assertEqual(r.status_code,200,r.text)
+            h={"Authorization":"Bearer "+self.c.post("/api/auth/login",json={"email":email,"password":pw}).json()["token"]}
+        base=f"/api/document-workspace/{self.cid}"
+        other=self.c.post("/api/clients",headers=self.a,json={"name":"Other documents","tax":"99887766"}).json()["id"]
+        otherpath=f"/api/document-workspace/{other}"
+        self.assertEqual(self.c.get("/api/document-workspace",headers=h).json()["companies"],[{"id":self.cid,"name":"Kupec"}])
+        self.assertEqual(self.c.get(otherpath,headers=h).status_code,404)
+        alien=self.c.post(otherpath+"/folders",headers=self.a,json={"name":"Private"}).json()["id"]
+        self.assertEqual(self.c.post(base+"/folders",headers=h,json={"name":"Leak","parent_id":alien}).status_code,404)
+        self.assertEqual(self.c.post(base+"/folders",headers=h,json={"name":"../escape"}).status_code,400)
+        f=self.c.post(base+"/folders",headers=h,json={"name":"2026"});self.assertEqual(f.status_code,200,f.text)
+        fid=f.json()["id"]
+        sub=self.c.post(base+"/folders",headers=h,json={"name":"December","parent_id":fid}).json()["id"]
+        content=b"%PDF-1.4 synthetic original"
+        with patch.object(main,"extract") as extract:
+            r=self.c.post(base+"/upload",headers=h,data={"folder_id":sub},files={"files":("original.pdf",content,"application/pdf")})
+            self.assertEqual(r.status_code,200,r.text);did=r.json()[0]["id"]
+            self.assertIn("error",self.c.post(base+"/upload",headers=h,data={"folder_id":sub},files={"files":("copy.pdf",content,"application/pdf")}).json()[0])
+            extract.assert_not_called()
+        self.assertEqual(self.c.post(base+"/upload",headers=h,data={"folder_id":alien},files={"files":("a.pdf",content,"application/pdf")}).status_code,404)
+        self.assertEqual(self.c.post(base+"/upload",headers=h,files={"files":("bad.exe",b"bad","application/octet-stream")}).status_code,400)
+        self.assertEqual(self.c.get(base,headers=h,params={"folder_id":sub}).json()["trail"],[{"id":fid,"name":"2026"},{"id":sub,"name":"December"}])
+        self.assertEqual(self.c.get(base+"/files/"+str(did),headers=self.headers["other"]).status_code,404)
+        self.assertEqual(self.c.get(otherpath+"/files/"+str(did),headers=self.a).status_code,404)
+        download=self.c.get(base+"/files/"+str(did),headers=self.a)
+        self.assertEqual(download.content,content);self.assertIn("attachment",download.headers["content-disposition"])
+        archive=self.c.post(base+"/zip",headers=self.a,json={"ids":[did]})
+        self.assertEqual(archive.status_code,200,archive.text[:100] if archive.status_code!=200 else "")
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as z:self.assertEqual(z.read("original.pdf"),content)
+        self.assertEqual(self.c.post(base+"/mark",headers=h,json={"ids":[did]}).status_code,403)
+        self.assertEqual(self.c.post(base+"/mark",headers=self.a,json={"ids":[did]}).json()["marked"],1)
+        self.assertTrue(self.c.get(base,headers=h,params={"folder_id":sub}).json()["documents"][0]["transferred"])
+
 if __name__=='__main__':unittest.main()

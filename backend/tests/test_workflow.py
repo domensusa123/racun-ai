@@ -222,4 +222,36 @@ class Workflow(unittest.TestCase):
             self.assertEqual(self.c.get("/api/portal",headers=h).json()["documents"][0]["id"],iid)
             extract.assert_called_once()
 
+    def test_zzz_history_and_email_gateway(self):
+        import hashlib,json
+        from copy import deepcopy
+        from validation import davcna_ok
+        valid=[str(n) for n in range(20000000,20000200) if davcna_ok(str(n))]
+        data=deepcopy(D); data["dobavitelj"]["davcna_stevilka"]=valid[0]; data["kupec"]["davcna_stevilka"]=valid[1]
+        cr=self.c.post("/api/clients",headers=self.a,json={"name":"History test company","tax":valid[1]})
+        self.assertEqual(cr.status_code,200,cr.text); cid=cr.json()["id"]
+        with patch.object(main,"extract",return_value=deepcopy(data)):
+            for idx in range(2):
+                r=self.c.post("/api/invoices",headers=self.a,data={"client_id":cid},files={"files":(f"history-{idx}.pdf",f"%PDF-history-{idx}".encode(),"application/pdf")})
+                i=r.json()[0]; d=deepcopy(i["data"]); d["interni_konto"]="4100"; d["dobavitelj"]["naziv"]="Preverjeni dobavitelj"; d["stevilka_racuna"]=f"H-{idx}"
+                r=self.c.put(f"/api/invoices/{i['id']}",headers=self.a,json={"data":d,"revision":i["revision"],"confirm":True,"acknowledge":True})
+                self.assertEqual(r.status_code,200,r.text)
+            r=self.c.post("/api/invoices",headers=self.a,data={"client_id":cid},files={"files":("history-new.pdf",b"%PDF-history-new","application/pdf")})
+            i=r.json()[0]
+            hints=self.c.get(f"/api/invoices/{i['id']}/review-hints",headers=self.a).json()["hints"]
+            self.assertTrue(any(x["field"]=="interni_konto" and x["value"]=="4100" for x in hints),hints)
+            self.assertNotIn("interni_konto",i["data"])
+            self.assertEqual(self.c.get(f"/api/invoices/{i['id']}/review-hints",headers=self.headers["other"]).status_code,404)
+        portal=next(x for x in self.c.get("/api/employees",headers=self.a).json() if x["email"]=="portal@example.test")
+        key="test-mailbox-token-not-for-production-12345"
+        cfg=json.dumps({"dedicated":{"user_id":portal["id"],"token_sha256":hashlib.sha256(key.encode()).hexdigest()}})
+        def send(key):
+            return self.c.post("/api/email-ingest/dedicated",headers={"Authorization":"Bearer "+key},files={"files":("mail-test.pdf",b"%PDF-mail-test","application/pdf")})
+        with patch.dict(os.environ,{"EMAIL_INGEST_CONFIG":cfg}):
+            self.assertEqual(send("invalid").status_code,401)
+            r=send(key); self.assertEqual(r.status_code,200,r.text); self.assertNotIn("data",r.json()[0]); self.assertEqual(r.json()[0]["status"],"ocr_caka")
+            self.assertEqual(send(key).json()[0]["error"],"Dokument je že oddan.")
+        with patch.object(main,"extract",return_value=deepcopy(data)):
+            self.assertTrue(main.process_queued_invoice())
+
 if __name__=='__main__':unittest.main()

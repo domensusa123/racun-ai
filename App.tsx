@@ -9,7 +9,7 @@ type UploadItem = {
   saved?: Inv;
 };
 
-type Inv = { id: number; revision: number; client_id: number | null; user_id: number; user_name?: string; created: string; mime: string; filename: string; status: string; stanje: string; vrsta: string; data: any; warnings: string[]; napaka?: string | null; minimax_id?: string | null };
+type Inv = { id: number; revision: number; client_id: number | null; user_id: number; user_name?: string; created: string; mime: string; filename: string; status: string; stanje: string; vrsta: string; data: any; warnings: string[]; napaka?: string | null; minimax_id?: string | null; suggested_client?: {id:number;name:string;tax:string;kind:string}|null };
 
 const ICON: Record<string, string> = {
   upload: "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242M12 12v9m4-4-4-4-4 4",
@@ -121,6 +121,7 @@ export default function App() {
   const [docUrl, setDocUrl] = useState("");
   const [suggestion,setSuggestion]=useState<{id:number;name:string;tax:string;kind:string;invoiceId:number}|null>(null);
   const [kindFilter,setKindFilter]=useState("");
+  const [hints,setHints]=useState<{field:string;value:string;samples:number;invoiceId:number;revision:number}[]>([]);
   const [backgroundOCR,setBackgroundOCR]=useState(true);
   const [companyForm, setCompanyForm] = useState<any>({name:"",tax:"",registration:"",address:"",contact:"",minimax_org:""});
   const [employeeForm, setEmployeeForm] = useState<any>({email:"",display_name:"",password:"",role:"zaposleni",active:true,clients:[]});
@@ -211,6 +212,13 @@ export default function App() {
       api(`/invoices/${sel.id}/client-suggestion`).then(r=>r.json()).then(r=>{if(active)setSuggestion(r.suggestion?{...r.suggestion,invoiceId:sel.id}:null);}).catch(()=>{});
     return ()=>{active=false;};
   },[tok,sel?.id,sel?.revision,sel?.status,dirty]);
+
+  useEffect(()=>{
+    let active=true;setHints([]);
+    if(tok&&sel&&sel.client_id&&!dirty&&["pregled","potrjen"].includes(sel.status))
+      api(`/invoices/${sel.id}/review-hints`).then(r=>r.json()).then(r=>{if(active)setHints(r.hints.map((h:any)=>({...h,invoiceId:sel.id,revision:sel.revision})));}).catch(()=>{});
+    return()=>{active=false;};
+  },[tok,sel?.id,sel?.revision,sel?.client_id,dirty]);
 
   const auth = async (kind: "login" | "register") => {
     try {
@@ -563,7 +571,7 @@ export default function App() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{get(i.data, "dobavitelj.naziv") || i.filename}</div>
                     <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-slate-500"><span className="truncate">{get(i.data, "stevilka_racuna") || "brez številke"}</span><span className="font-medium text-slate-700 dark:text-slate-300">{eur(get(i.data, "skupaj_bruto"))}</span></div>
-                    <p className="text-xs text-slate-500 mt-1">Naložil: {i.user_name||`Uporabnik #${i.user_id}`}</p><div className="mt-2"><Chip s={i.stanje} /></div>
+                    <p className="text-xs text-slate-500 mt-1">Naložil: {i.user_name||`Uporabnik #${i.user_id}`}</p>{!i.client_id&&i.suggested_client&&<p className="text-xs text-blue-700 dark:text-blue-300">Predlog stranke: {i.suggested_client.name}</p>}<div className="mt-2"><Chip s={i.stanje} /></div>
                   </div>
                 </button></li>))}
             </ul>
@@ -584,6 +592,8 @@ export default function App() {
                   </div>)}
                 {canEdit && !sel.client_id && !locked && !dirty && suggestion && suggestion.invoiceId===sel.id && <div className="rounded-lg border border-blue-200 bg-blue-50 text-blue-900 p-3 space-y-2"><p className="font-semibold">Predlagana poslovna stranka: {suggestion.name}</p><p className="text-sm">Davčna številka: {suggestion.tax}. Pred dodelitvijo preveri original in kupca/dobavitelja.</p><button className={btnP} disabled={busy} onClick={async()=>{if(!window.confirm("Potrjuješ dodelitev dokumenta tej stranki?"))return;setBusy(true);try{const result=await (await jpost(`/invoices/${sel.id}/assign`,{client_id:suggestion.id,revision:sel.revision})).json();setSel(result);setSuggestion(null);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}}}>Potrdi predlagano stranko</button></div>}
                 {admin && !sel.client_id && !locked && clients.length>0 && <select className={inp} defaultValue="" onChange={async e=>{if(!e.target.value)return;try{setSel(await (await jpost(`/invoices/${sel.id}/assign`,{client_id:Number(e.target.value),revision:sel.revision})).json());await load();}catch(e:any){setMsg(e.message);}}}><option value="">Dodeli obstoječi račun poslovni stranki</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>}
+                {canApprove&&sel.client_id&&<div className="rounded-lg border border-slate-200 p-3 space-y-2 dark:border-slate-700"><label className={lbl}>Interni predlog konta (ni knjiženje)</label><input className={inp} inputMode="numeric" maxLength={12} value={String(d.interni_konto||"")} disabled={locked||busy} onChange={e=>{setDirty(true);setSel({...sel,data:set(d,"interni_konto",e.target.value.replace(/[^0-9]/g,""))});setPrev(null);}}/><p className="text-xs text-slate-500">Ročni računovodski predlog za ta račun. Ne pošilja se v Minimax.</p></div>}
+                {canEdit&&!locked&&hints.some(h=>h.invoiceId===sel.id&&h.revision===sel.revision)&&<div className="rounded-lg border border-blue-200 p-3 space-y-2"><h3 className="font-semibold">Predlogi iz potrjenih računov istega dobavitelja</h3><p className="text-xs text-slate-500">Predlog ni dokaz za trenutni račun. Preveri original; nič se ne spremeni samodejno.</p>{hints.filter(h=>h.invoiceId===sel.id&&h.revision===sel.revision&&(h.field!=="interni_konto"||canApprove)).map(h=><div key={h.field} className="flex flex-wrap gap-2 items-center text-sm"><span>{FIELDS.find(([p])=>p===h.field)?.[1]||"Interni konto"}: <b>{h.value}</b> · {h.samples} potrjenih računov</span><button className={btnS} disabled={busy} onClick={()=>{setSel({...sel,data:set(d,h.field,h.value)});setDirty(true);setPrev(null);setHints(old=>old.filter(x=>x.field!==h.field));}}>Uporabi predlog</button></div>)}</div>}
                 <div className="grid gap-4 xl:grid-cols-2 items-start">
                 {docUrl&&<div className="rounded-xl overflow-hidden border border-slate-200"><p className="p-2 text-sm font-semibold">Originalni dokument</p>{sel.mime==="application/pdf"?<iframe title="Originalni račun" src={docUrl} className="w-full h-[620px]"/>:<img src={docUrl} alt="Originalni račun" className="max-h-[450px] w-full object-contain"/>}</div>}
                 <div className="grid gap-4 sm:grid-cols-2">

@@ -263,6 +263,7 @@ def extract(data: bytes, mime: str) -> dict:
         try:
             d = json.loads(re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip())
             if isinstance(d, dict):
+                d.pop("interni_konto",None)  # OCR must never invent a bookkeeping account.
                 return normalize(d)
         except json.JSONDecodeError:
             pass
@@ -446,6 +447,68 @@ def portal_upload(response:Response,files:list[UploadFile]=File(...),u=Depends(p
     return [{k:r[k] for k in ("id","filename","status","error") if k in r} for r in rows]
 
 
+@app.post("/api/email-ingest/{mailbox}")
+def email_ingest(mailbox:str, response:Response, files:list[UploadFile]=File(...), authorization:str=Header(""),s=Depends(db)):
+    # Optional dedicated mailbox gateway; each credential is scoped to one portal user.
+    # No inbound trust based merely on a spoofable From/To header.
+    try:
+        config=json.loads(os.getenv("EMAIL_INGEST_CONFIG","{}"))
+        entry=config.get(mailbox)
+        if not isinstance(entry,dict): raise ValueError()
+        expected=str(entry["token_sha256"])
+        token_value=authorization.removeprefix("Bearer ")
+        if not authorization.startswith("Bearer ") or len(token_value)<32 or not re.fullmatch(r"[a-f0-9]{64}",expected):
+            raise ValueError()
+        if not hmac.compare_digest(hashlib.sha256(token_value.encode()).hexdigest(),expected): raise ValueError()
+        u=s.get(User,int(entry["user_id"]))
+        if not u or not u.active or u.role!="stranka": raise ValueError()
+    except (ValueError,TypeError,KeyError,AttributeError):
+        raise HTTPException(401,"Nedovoljen sprejem e-pošte.")
+    c=portal_company(s,u)
+    response.headers["Cache-Control"]="no-store"
+    rows=accept_upload(files,c.id,True,u,s)
+    return [{k:r[k] for k in ("id","filename","status","error") if k in r} for r in rows]
+
+
+def supplier_tax(d):
+    p=d.get("dobavitelj") or {}
+    n=tax_number(p.get("davcna_stevilka") or p.get("id_ddv"))
+    country=str(p.get("drzava") or "").upper()
+    vat=str(p.get("id_ddv") or "").upper()
+    if country and country not in ("SI","SVN","SLOVENIJA","SLOVENIA"): return None
+    if vat and vat[:2].isalpha() and not vat.startswith("SI"): return None
+    if vat.startswith("SI") and tax_number(vat)!=n: return None
+    return n if davcna_ok(n) else None
+
+
+# Only previous confirmed invoices of the SAME company and supplier.
+# A suggestion is not a correction until a human accepts and confirms it.
+@app.get("/api/invoices/{iid}/review-hints")
+def review_hints(iid:int,u=Depends(me),s=Depends(db)):
+    i=own(s,u,iid); d=i.data or {}
+    tax=supplier_tax(d)
+    if not tax or i.client_id is None or i.status not in ("pregled","potrjen"):
+        return {"hints":[]}
+    def at(data,path):
+        v=data
+        for key in path.split("."):
+            v=v.get(key) if isinstance(v,dict) else None
+        return str(v).strip() if isinstance(v,(str,int)) and not isinstance(v,bool) else ""
+    rows=visible(s,u).filter(Invoice.client_id==i.client_id,Invoice.id!=i.id,Invoice.status=="potrjen").options(defer(Invoice.file)).order_by(Invoice.id.desc()).limit(250)
+    history=[x.data or {} for x in rows if supplier_tax(x.data or {})==tax and kind_of(x.data or {},company_for(s,i))==kind_of(d,company_for(s,i))]
+    hints=[]
+    for path in ("dobavitelj.naziv","dobavitelj.naslov","dobavitelj.posta","dobavitelj.kraj","valuta","nacin_placila","interni_konto"):
+        counts={}
+        for old in history:
+            v=at(old,path)
+            if v and len(v)<=200: counts[v]=counts.get(v,0)+1
+        if not counts: continue
+        v,n=max(counts.items(),key=lambda item:item[1])
+        if n>=2 and n==sum(counts.values()) and v!=at(d,path):
+            hints.append({"field":path,"value":v,"samples":n})
+    return {"hints":hints}
+
+
 @app.get("/api/invoices/{iid}/client-suggestion")
 def client_suggestion(iid:int,u=Depends(me),s=Depends(db)):
     i=own(s,u,iid)
@@ -521,7 +584,12 @@ def stop_ocr_worker():
 
 @app.get("/api/invoices")
 def list_(u=Depends(me), s=Depends(db)):
-    return [out(i,s) for i in visible(s,u).options(defer(Invoice.file)).order_by(Invoice.id.desc()).all()]
+    rows=[]
+    for i in visible(s,u).options(defer(Invoice.file)).order_by(Invoice.id.desc()).all():
+        r=out(i,s)
+        if i.client_id is None and i.status=="pregled": r["suggested_client"]=suggest_client(s,u,i.data or {})
+        rows.append(r)
+    return rows
 
 
 class Upd(BaseModel):
@@ -538,6 +606,9 @@ def update(iid: int, b: Upd, u=Depends(me), s=Depends(db)):
     if b.revision is None or b.revision != i.revision: raise HTTPException(409,"Račun se je spremenil. Osveži seznam.")
     if b.confirm: require(u,"racunovodja")
     d=normalize(b.data); w=validate(d)
+    account=d.get("interni_konto") or ""
+    if not isinstance(account,str) or (account and not re.fullmatch(r"[0-9]{2,12}",account)): raise HTTPException(400,"Interni konto mora imeti 2–12 številk.")
+    if account!=((i.data or {}).get("interni_konto") or ""): require(u,"racunovodja")
     if b.confirm and (not d.get("stevilka_racuna") or not d.get("datum_racuna") or dec(d.get("skupaj_bruto")) is None or any(w.startswith("Neveljaven datum") for w in w)): raise HTTPException(400,"Dopolni številko, datum izdaje in bruto znesek.")
     if b.confirm and w and not b.acknowledge: raise HTTPException(400,"Najprej potrdi pregled opozoril.")
     changed=[k for k in set(i.data or {})|set(d) if (i.data or {}).get(k)!=d.get(k)]

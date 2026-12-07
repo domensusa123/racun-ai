@@ -28,10 +28,14 @@ jobs:
       - run: npm run build
         working-directory: frontend
   postgres:
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [16, 18]
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: app
           POSTGRES_PASSWORD: local-ci-only
@@ -58,16 +62,19 @@ jobs:
       - run: pip install -r backend/requirements.txt
       - run: python -m unittest discover -s backend/tests -v
       - name: Backup and restore synthetic database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y postgresql-client-16
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          pg_dump --version
-          pg_restore --version
-          archive=$(scripts/backup-postgres.sh "$RUNNER_TEMP/racun-backups")
-          createdb racun_restore
-          pg_restore --exit-on-error --no-owner --no-acl -d racun_restore "$archive"
-          original=$(psql -Atc 'SELECT count(*) FROM invoices')
-          restored=$(psql -d racun_restore -Atc 'SELECT count(*) FROM invoices')
-          test "$original" = "$restored"
-          test "$(psql -Atc "SELECT md5(string_agg(encode(file,'hex'),'' ORDER BY id)) FROM invoices")" = "$(psql -d racun_restore -Atc "SELECT md5(string_agg(encode(file,'hex'),'' ORDER BY id)) FROM invoices")"
+          docker cp scripts/backup-postgres.sh "$POSTGRES_CONTAINER:/tmp/backup-postgres.sh"
+          docker exec -e PGHOST=localhost -e PGPORT=5432 -e PGUSER=app -e PGPASSWORD=local-ci-only -e PGDATABASE=racun_test "$POSTGRES_CONTAINER" sh -ec '
+            pg_dump --version
+            pg_restore --version
+            archive=$(sh /tmp/backup-postgres.sh /tmp/racun-backups)
+            createdb racun_restore
+            pg_restore --exit-on-error --no-owner --no-acl -d racun_restore "$archive"
+            original=$(psql -Atc "SELECT count(*) FROM invoices")
+            restored=$(psql -d racun_restore -Atc "SELECT count(*) FROM invoices")
+            test "$original" = "$restored"
+            sql="SELECT md5(string_agg(encode(file,chr(104)||chr(101)||chr(120)),chr(44) ORDER BY id)) FROM invoices"
+            test "$(psql -Atc "$sql")" = "$(psql -d racun_restore -Atc "$sql")"
+          '

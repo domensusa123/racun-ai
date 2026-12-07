@@ -20,3 +20,5 @@ Skripta scripts/backup-postgres.sh izdela lokalni custom-format pg_dump z omejen
 CI vsebuje tudi izoliran PostgreSQL 16, migracijo stare sheme, sočasno nalaganje in obnovitev sintetične kopije. To ne nadomešča kopije produkcijske baze. API odgovori imajo no-store/private in zaščitne glave. Produkcijski dostop še ni preverjen.
 
 Pri obnovitvi uporabi pg_dump/pg_restore iste glavne različice kot ciljni PostgreSQL (v CI 16); novejša orodja lahko ustvarijo ukaze, ki jih starejši strežnik ne podpira. Preveri različico produkcijske baze pred izdelavo kopije.
+
+CI zdaj uporablja PostgreSQL 16 in 18, orodja za varnostno kopijo in obnovitev pa neposredno iz istega PostgreSQL kontejnerja. Produkcijski PostgreSQL na Renderju je različice 18; preizkus na sintetični bazi ne pomeni, da je narejena kopija produkcije.

@@ -15,3 +15,6 @@ Nastavi namenski portal račun z natanko eno stranko in zunanji predal ali posre
 
 ## Varnostne kopije PostgreSQL
 Skripta scripts/backup-postgres.sh izdela lokalni custom-format pg_dump z omejenimi pravicami in preveri berljivost arhiva. Potrebuje PostgreSQL klient, varno nastavljene PGHOST/PGDATABASE/PGUSER in PGPASSFILE ali varno lokalno avtentikacijo. Zagon: scripts/backup-postgres.sh /var/backups/racun-ai. Datoteke vsebujejo občutljive podatke; hrani jih na šifrirani lokaciji izven Renderja/GitHuba, omeji dostop, nastavi politiko hrambe. Nastavi cron ali upravljano opravilo na ločenem varnem strežniku; nič ni samodejno nastavljeno na produkciji. Redno preveri obnovitev v izolirano testno bazo. pg_restore --list ni poln test obnove.
+
+## Dodatni regresijski pregled
+CI vsebuje tudi izoliran PostgreSQL 16, migracijo stare sheme, sočasno nalaganje in obnovitev sintetične kopije. To ne nadomešča kopije produkcijske baze. API odgovori imajo no-store/private in zaščitne glave. Produkcijski dostop še ni preverjen.

@@ -114,11 +114,11 @@ class Audit(Base):
 
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
-    Base.metadata.create_all(engine)
     additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
                  "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "ocr_lease": "TIMESTAMP"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
+        Base.metadata.create_all(conn)
         for table, columns in additions.items():
             existing = {c['name'] for c in inspect(conn).get_columns(table)}
             for name, ddl in columns.items():
@@ -128,11 +128,22 @@ def migrate():
     if admin_email:
         with SessionLocal() as dbs:
             u = dbs.query(User).filter_by(email=admin_email).first()
-            if u and u.role != "admin": u.role = "admin"; dbs.commit()
+            if u and u.role not in ("admin","stranka"): u.role = "admin"; dbs.commit()
 
 migrate()
 app = FastAPI(title="Račun AI")
 _ai_client = None
+
+
+@app.middleware("http")
+async def private_api_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, private"
+    return response
 
 
 def db():
@@ -348,6 +359,7 @@ def suggest_client(s, u, d):
     if len(matches) != 1:
         return None
     c = matches[0]
+    if kind_of(d,c)=="neznan": return None
     if not shared(u) and c.id not in allowed_ids(s,u):
         return None
     return {"id": c.id, "name": c.name, "tax": c.tax, "kind": kind_of(d,c)}
@@ -400,13 +412,25 @@ def accept_upload(files,client_id,defer_ocr,u,s):
     for f in files:
         b = f.file.read(MAX_BYTES + 1)
         mime = sniff(b)
-        sha = hashlib.sha256(b).hexdigest()
-        prev = s.query(DocHash).join(Invoice, Invoice.id==DocHash.invoice_id).filter(DocHash.sha==sha, Invoice.client_id==client_id).filter(Invoice.id.in_(visible(s,u).with_entities(Invoice.id))).first()
-        if prev and s.get(Invoice, prev.invoice_id):
-            res.append({"filename": f.filename, "error": "Dokument je že oddan." if u.role=="stranka" else f"Ta dokument je že obdelan (račun št. {prev.invoice_id})."}); continue
         if len(b) > MAX_BYTES or not mime:
             res.append({"filename": f.filename, "error": f"Nepodprta ali prevelika datoteka (PDF, JPG, PNG, WEBP do {MAX_FILE_MB} MB)."}); continue
-        i = Invoice(user_id=u.id,client_id=client_id,filename=os.path.basename(f.filename or "racun")[:200],mime=mime,file=b,data={},warnings=[],status="ocr_caka" if defer_ocr else "obdelava")
+        sha = hashlib.sha256(b).hexdigest()
+        # Serialize quota and duplicate checks across PostgreSQL workers.
+        write_lock(s)
+        s.refresh(u)
+        if not u.active or u.role not in ("admin","racunovodja","zaposleni","stranka"):
+            raise HTTPException(403,"Dostop do nalaganja ni več dovoljen.")
+        if client_id is not None and not shared(u) and client_id not in allowed_ids(s,u):
+            raise HTTPException(403,"Dostop do stranke ni več dovoljen.")
+        if u.role=="stranka" and portal_company(s,u).id!=client_id:
+            raise HTTPException(403,"Dostop do portala ni več dovoljen.")
+        today = s.query(func.count(Invoice.id)).filter(Invoice.user_id == u.id, Invoice.created >= start).scalar()
+        if today >= DAILY:
+            s.rollback(); res.append({"filename": f.filename,"error":"Dnevna omejitev obdelav je dosežena."}); continue
+        prev = s.query(DocHash).join(Invoice, Invoice.id==DocHash.invoice_id).filter(DocHash.sha==sha, Invoice.client_id==client_id).filter(Invoice.id.in_(visible(s,u).with_entities(Invoice.id))).first()
+        if prev and s.get(Invoice, prev.invoice_id):
+            res.append({"filename": f.filename, "error": "Dokument je že oddan." if u.role=="stranka" else f"Ta dokument je že obdelan (račun št. {prev.invoice_id})."}); s.rollback(); continue
+        i = Invoice(user_id=u.id,client_id=client_id,filename=os.path.basename(f.filename or "racun")[:200],mime=mime,file=b,data={},warnings=[],status="ocr_caka" if defer_ocr else "obdelava",ocr_lease=None if defer_ocr else datetime.utcnow())
         s.add(i); s.flush(); s.add(DocHash(user_id=u.id,sha=sha,invoice_id=i.id)); audit(s,u,"nalozen",i); s.commit()
         if defer_ocr:
             res.append(out(i,s)); continue
@@ -414,7 +438,7 @@ def accept_upload(files,client_id,defer_ocr,u,s):
             d = extract(b,mime); i.data=d; i.warnings=validate(d); i.status="pregled"; audit(s,u,"ocr_uspel",i)
         except Exception:
             i.status="ocr_napaka"; i.warnings=["AI obdelava ni uspela. Original je shranjen; poskusi ponovno."]; audit(s,u,"ocr_napaka",i)
-        s.commit(); res.append(out(i,s))
+        i.ocr_lease=None; s.commit(); res.append(out(i,s))
     return res
 
 
@@ -697,11 +721,11 @@ def retry(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
     require(u,"racunovodja","zaposleni"); write_lock(s); i=own(s,u,iid); check_revision(i,revision)
     if i.status not in ("ocr_napaka","pregled"): raise HTTPException(409,"Ponovni OCR ni dovoljen.")
     editable(s,i)
-    if s.query(Invoice).filter_by(id=i.id,revision=i.revision).update({Invoice.status:"obdelava",Invoice.revision:i.revision+1},synchronize_session=False)!=1: raise HTTPException(409,"Račun se je spremenil.")
+    if s.query(Invoice).filter_by(id=i.id,revision=i.revision).update({Invoice.status:"obdelava",Invoice.ocr_lease:datetime.utcnow(),Invoice.revision:i.revision+1},synchronize_session=False)!=1: raise HTTPException(409,"Račun se je spremenil.")
     s.commit(); s.refresh(i)
     try: i.data=extract(i.file,i.mime); i.warnings=validate(i.data); i.status="pregled"; audit(s,u,"ocr_uspel",i)
     except Exception: i.status="ocr_napaka"; i.warnings=["AI obdelava ni uspela."]; audit(s,u,"ocr_napaka",i)
-    s.commit(); return out(i,s)
+    i.ocr_lease=None; s.commit(); return out(i,s)
 
 
 def _minimax_client(s,u,ctx,company=None):
@@ -953,6 +977,7 @@ def save_employee(b,s,u,target=None):
     if (not target or b.password) and len(b.password)<10: raise HTTPException(400,"Geslo mora imeti vsaj 10 znakov.")
     if target and target.id==u.id: raise HTTPException(400,"Lastnega administratorskega računa tu ne spreminjaj.")
     if s.query(User).filter(User.email==e,User.id!=(target.id if target else -1)).first(): raise HTTPException(409,"E-naslov že obstaja.")
+    if b.role=="stranka" and e==os.getenv("ADMIN_EMAIL","").strip().lower(): raise HTTPException(400,"Administratorski e-naslov ni dovoljen za portal.")
     if b.role=="stranka" and (len(set(b.clients))!=1 or b.shared_access): raise HTTPException(400,"Portal zahteva eno stranko in ne dovoljuje skupnega dostopa.")
     if target and ((target.role=="stranka") != (b.role=="stranka")): raise HTTPException(400,"Vloge portala in zaposlenega ni mogoče zamenjati; ustvari ločen račun.")
     if target and target.role=="stranka" and set(b.clients)!=set(allowed_ids(s,target)): raise HTTPException(400,"Podjetja obstoječega portala ni mogoče zamenjati.")

@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 _tmp=tempfile.TemporaryDirectory()
-os.environ.update(JWT_SECRET='local-test-secret-only-not-for-production',DATABASE_URL='sqlite:///'+_tmp.name+'/test.db',INVITE_CODE='test-invite',ADMIN_EMAIL='admin@example.test',MINIMAX_CLIENT_ID='test',MINIMAX_CLIENT_SECRET='test',MINIMAX_USERNAME='test',MINIMAX_PASSWORD='test')
+os.environ.update(JWT_SECRET='local-test-secret-only-not-for-production',DATABASE_URL=os.getenv('TEST_DATABASE_URL','sqlite:///'+_tmp.name+'/test.db'),INVITE_CODE='test-invite',ADMIN_EMAIL='admin@example.test',MINIMAX_CLIENT_ID='test',MINIMAX_CLIENT_SECRET='test',MINIMAX_USERNAME='test',MINIMAX_PASSWORD='test')
 try:
     import anthropic
 except ImportError:
@@ -56,6 +56,7 @@ class Workflow(unittest.TestCase):
             self.assertIn('last_login',{c['name'] for c in inspect(conn).get_columns('users')})
             self.assertIn('last_seen',{c['name'] for c in inspect(conn).get_columns('users')})
             self.assertIn('client_id',{c['name'] for c in inspect(conn).get_columns('invoices')})
+            self.assertIn('ocr_lease',{c['name'] for c in inspect(conn).get_columns('invoices')})
     def test_employee_display_names(self):
         rows=self.c.get('/api/employees',headers=self.a).json()
         admin=next(x for x in rows if x['email']=='admin@example.test')
@@ -254,5 +255,49 @@ class Workflow(unittest.TestCase):
             self.assertEqual(send(key).json()[0]["error"],"Dokument je že oddan.")
         with patch.object(main,"extract",return_value=deepcopy(data)):
             self.assertTrue(main.process_queued_invoice())
+
+    def test_api_security_headers(self):
+        for path in ("/api/invoices","/api/workspace","/api/clients","/api/me"):
+            r=self.c.get(path,headers=self.a)
+            self.assertEqual(r.status_code,200)
+            self.assertIn("no-store",r.headers["cache-control"])
+            self.assertEqual(r.headers["x-content-type-options"],"nosniff")
+            self.assertEqual(r.headers["x-frame-options"],"DENY")
+
+    def test_postgres_legacy_migration(self):
+        if main.engine.dialect.name!="postgresql": self.skipTest("PostgreSQL CI only")
+        from sqlalchemy import create_engine,text,inspect
+        from sqlalchemy.orm import sessionmaker
+        from uuid import uuid4
+        schema="legacy_"+uuid4().hex
+        with main.engine.begin() as conn: conn.execute(text("CREATE SCHEMA "+schema))
+        legacy=create_engine(main.engine.url,connect_args={"options":"-csearch_path="+schema})
+        try:
+            with legacy.begin() as conn:
+                conn.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY,email VARCHAR UNIQUE,pw VARCHAR)"))
+                conn.execute(text("CREATE TABLE invoices (id INTEGER PRIMARY KEY,user_id INTEGER,filename VARCHAR,mime VARCHAR,file BYTEA,data JSON,warnings JSON,status VARCHAR,created TIMESTAMP)"))
+                conn.execute(text("INSERT INTO users VALUES (1,'legacy@example.test','old-hash')"))
+                conn.execute(text("INSERT INTO invoices (id,user_id,filename,status,file) VALUES (9,1,'old.pdf','pregled',decode('25504446','hex'))"))
+            with patch.object(main,'engine',legacy),patch.object(main,'SessionLocal',sessionmaker(legacy)):
+                main.migrate();main.migrate()
+            with legacy.connect() as conn:
+                self.assertEqual(conn.execute(text("SELECT encode(file,'hex') FROM invoices WHERE id=9")).scalar(),"25504446")
+                self.assertEqual(conn.execute(text("SELECT role FROM users WHERE id=1")).scalar(),"racunovodja")
+                self.assertIn("ocr_lease",{c["name"] for c in inspect(conn).get_columns("invoices")})
+        finally:
+            legacy.dispose()
+            with main.engine.begin() as conn: conn.execute(text("DROP SCHEMA "+schema+" CASCADE"))
+
+    def test_zzzz_parallel_upload(self):
+        if main.engine.dialect.name!="postgresql": self.skipTest("PostgreSQL CI only")
+        from concurrent.futures import ThreadPoolExecutor
+        # TestClient without lifespan prevents the real worker calling external AI.
+        def submit(_):
+            c=TestClient(main.app)
+            return c.post("/api/invoices",headers=self.a,data={"client_id":self.cid,"defer_ocr":"true"},files={"files":("parallel.pdf",b"%PDF-parallel","application/pdf")})
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            rows=[r.json()[0] for r in pool.map(submit,range(4))]
+        self.assertEqual(sum("id" in row for row in rows),1,rows)
+        self.assertEqual(sum("error" in row for row in rows),3,rows)
 
 if __name__=='__main__':unittest.main()

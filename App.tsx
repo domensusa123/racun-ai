@@ -533,7 +533,7 @@ export default function App() {
               <label className={btnP}><Ico n="file" c="w-4 h-4" />Izberi datoteke<input hidden type="file" multiple accept="application/pdf,image/*" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
               <label className={btnS}><Ico n="camera" c="w-4 h-4" />Fotografiraj<input hidden type="file" accept="image/*" capture="environment" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
             </div>
-            {canEdit&&<MultiPageScan key={tok} disabled={batchActive||!canEdit} onPDF={pdf=>{upload([pdf]);}}/>}
+            {canEdit&&<MultiPageScan key={tok} disabled={batchActive||!canEdit} onPDF={pdf=>{if(localStorage.getItem("tok")===tok&&!processing.current)upload([pdf]);}}/>}
             <label className="mt-4 inline-flex items-center gap-2 text-sm"><input type="checkbox" checked={backgroundOCR} disabled={batchActive} onChange={e=>setBackgroundOCR(e.target.checked)}/> OCR na strežniku po nalaganju</label>
             {backgroundOCR&&<p className="text-xs text-slate-500 mt-1">Ko so vsi dokumenti sprejeti, lahko zapreš brskalnik. Rezultati se prikažejo v seznamu računov.</p>}
             {batch.length > 0 && <div className="mt-4 text-sm">

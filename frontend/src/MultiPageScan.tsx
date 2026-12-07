@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 
 type Props={ disabled:boolean; onPDF:(pdf:File)=>void };
 const PAGE_LIMIT=30;
@@ -33,6 +33,8 @@ export default function MultiPageScan({disabled,onPDF}:Props){
   const [pages,setPages]=useState<File[]>([]);
   const [busy,setBusy]=useState(false);
   const [msg,setMsg]=useState("");
+  const active=useRef(true);
+  useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
   const button="rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm disabled:opacity-50";
   function add(files:FileList|null){
     if(!files||!files.length)return;
@@ -66,7 +68,7 @@ export default function MultiPageScan({disabled,onPDF}:Props){
       const copy=new Uint8Array(bytes.byteLength);copy.set(bytes);
       const name="sken_"+new Date().toISOString().replace(/[:.]/g,"-")+".pdf";
       const file=new File([copy.buffer],name,{type:"application/pdf"});
-      onPDF(file);setPages([]);setOpen(false);
+      if(active.current){onPDF(file);setPages([]);setOpen(false);}
     }catch(error){setMsg(error instanceof Error?error.message:"Izdelava PDF ni uspela.");}
     finally{setBusy(false);}
   }

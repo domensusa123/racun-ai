@@ -154,7 +154,7 @@ def vpw(p, stored):
     return hmac.compare_digest(hpw(p, bytes.fromhex(salt)).split(":")[1], h)
 
 
-def me(authorization: str = Header(""), s=Depends(db)):
+def authenticated_user(authorization: str = Header(""), s=Depends(db)):
     try:
         claims = jwt.decode(authorization.removeprefix("Bearer "), SECRET, algorithms=["HS256"])
         uid = int(claims["sub"])
@@ -166,6 +166,16 @@ def me(authorization: str = Header(""), s=Depends(db)):
     return u
 
 
+def me(u=Depends(authenticated_user)):
+    if u.role=="stranka": raise HTTPException(403,"Za stranke je na voljo ločen portal.")
+    return u
+
+
+def portal_me(u=Depends(authenticated_user)):
+    if u.role!="stranka": raise HTTPException(403,"Ta račun ni namenjen portalu za stranke.")
+    return u
+
+
 class Cred(BaseModel):
     email: str
     password: str = Field(max_length=256)
@@ -173,7 +183,7 @@ class Cred(BaseModel):
 
 
 def token(u):
-    return {"token": jwt.encode({"sub": str(u.id), "v": u.session_version or 0, "exp": datetime.utcnow() + timedelta(hours=12)}, SECRET)}
+    return {"token": jwt.encode({"sub": str(u.id), "v": u.session_version or 0, "exp": datetime.utcnow() + timedelta(hours=12)}, SECRET), "role": u.role}
 
 
 _attempts = {}
@@ -288,7 +298,7 @@ def allowed_ids(s, u):
 
 
 def shared(u):
-    return u.role == "admin" or bool(u.shared_access)
+    return u.role != "stranka" and (u.role == "admin" or bool(u.shared_access))
 
 
 def visible(s,u):
@@ -320,7 +330,16 @@ def kind_of(d, company=None):
 
 def suggest_client(s, u, d):
     """Only exact, valid tax matches. Do not expose inaccessible client identities."""
-    taxes = {tax_number((d.get(p) or {}).get("davcna_stevilka") or (d.get(p) or {}).get("id_ddv")) for p in ("dobavitelj","kupec")}
+    taxes=set()
+    for side in ("dobavitelj","kupec"):
+        p=d.get(side) or {}
+        country=str(p.get("drzava") or "").strip().upper()
+        if country and country not in ("SI","SVN","SLOVENIJA","SLOVENIA"): continue
+        vat=str(p.get("id_ddv") or "").strip().upper()
+        if vat and vat[:2].isalpha() and not vat.startswith("SI"): continue
+        tax=tax_number(p.get("davcna_stevilka") or vat)
+        if vat and vat.startswith("SI") and tax!=tax_number(vat): continue
+        taxes.add(tax)
     taxes = {t for t in taxes if davcna_ok(t)}
     if not taxes:
         return None
@@ -368,6 +387,10 @@ def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(Non
     require(u,"racunovodja","zaposleni")
     if client_id is not None: can_client(s,u,client_id)
     if client_id is None and u.role == "zaposleni" and not shared(u) and not defer_ocr: raise HTTPException(400,"Najprej izberi dodeljeno poslovno stranko.")
+    return accept_upload(files,client_id,defer_ocr,u,s)
+
+
+def accept_upload(files,client_id,defer_ocr,u,s):
     if len(files) > MAX_FILES: raise HTTPException(400, f"Največ {MAX_FILES} datotek naenkrat.")
     start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     today = s.query(func.count(Invoice.id)).filter(Invoice.user_id == u.id, Invoice.created >= start).scalar()
@@ -379,7 +402,7 @@ def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(Non
         sha = hashlib.sha256(b).hexdigest()
         prev = s.query(DocHash).join(Invoice, Invoice.id==DocHash.invoice_id).filter(DocHash.sha==sha, Invoice.client_id==client_id).filter(Invoice.id.in_(visible(s,u).with_entities(Invoice.id))).first()
         if prev and s.get(Invoice, prev.invoice_id):
-            res.append({"filename": f.filename, "error": f"Ta dokument je že obdelan (račun št. {prev.invoice_id})."}); continue
+            res.append({"filename": f.filename, "error": "Dokument je že oddan." if u.role=="stranka" else f"Ta dokument je že obdelan (račun št. {prev.invoice_id})."}); continue
         if len(b) > MAX_BYTES or not mime:
             res.append({"filename": f.filename, "error": f"Nepodprta ali prevelika datoteka (PDF, JPG, PNG, WEBP do {MAX_FILE_MB} MB)."}); continue
         i = Invoice(user_id=u.id,client_id=client_id,filename=os.path.basename(f.filename or "racun")[:200],mime=mime,file=b,data={},warnings=[],status="ocr_caka" if defer_ocr else "obdelava")
@@ -392,6 +415,35 @@ def upload(files: list[UploadFile] = File(...), client_id: int | None = Form(Non
             i.status="ocr_napaka"; i.warnings=["AI obdelava ni uspela. Original je shranjen; poskusi ponovno."]; audit(s,u,"ocr_napaka",i)
         s.commit(); res.append(out(i,s))
     return res
+
+
+def portal_company(s,u):
+    ids=allowed_ids(s,u)
+    if len(ids)!=1: raise HTTPException(403,"Za portal mora biti dodeljena natanko ena stranka.")
+    c=s.get(ClientCompany,ids[0])
+    if not c: raise HTTPException(403,"Stranka ni več aktivna.")
+    return c
+
+
+def portal_row(i):
+    return {"id":i.id,"filename":i.filename,"created":i.created.isoformat(),"status":i.status}
+
+
+@app.get("/api/portal")
+def portal_snapshot(response:Response,u=Depends(portal_me),s=Depends(db)):
+    c=portal_company(s,u)
+    response.headers["Cache-Control"]="no-store"
+    rows=s.query(Invoice).options(defer(Invoice.file)).filter_by(client_id=c.id,user_id=u.id).order_by(Invoice.id.desc()).limit(200)
+    return {"company":c.name,"documents":[portal_row(i) for i in rows]}
+
+
+@app.post("/api/portal/upload")
+def portal_upload(response:Response,files:list[UploadFile]=File(...),u=Depends(portal_me),s=Depends(db)):
+    c=portal_company(s,u)
+    response.headers["Cache-Control"]="no-store"
+    rows=accept_upload(files,c.id,True,u,s)
+    # Never return accounting data, warnings, employee identities or API details.
+    return [{k:r[k] for k in ("id","filename","status","error") if k in r} for r in rows]
 
 
 @app.get("/api/invoices/{iid}/client-suggestion")
@@ -419,7 +471,7 @@ def process_queued_invoice():
             return True
         i = s.get(Invoice,iid)
         u = s.get(User,i.user_id)
-        permitted = bool(u and u.active and u.role in ("admin","racunovodja","zaposleni") and
+        permitted = bool(u and u.active and u.role in ("admin","racunovodja","zaposleni","stranka") and
             (i.client_id is None or shared(u) or i.client_id in allowed_ids(s,u)))
         blob, mime = i.file, i.mime
     try:
@@ -825,13 +877,17 @@ def employees(u=Depends(me),s=Depends(db)):
 def save_employee(b,s,u,target=None):
     require(u)
     e=b.email.strip().lower()
-    if b.role not in ("admin","racunovodja","pregledovalec","zaposleni") or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",e): raise HTTPException(400,"Neveljaven e-naslov ali vloga.")
+    if b.role not in ("admin","racunovodja","pregledovalec","zaposleni","stranka") or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",e): raise HTTPException(400,"Neveljaven e-naslov ali vloga.")
     if (not target or b.password) and len(b.password)<10: raise HTTPException(400,"Geslo mora imeti vsaj 10 znakov.")
     if target and target.id==u.id: raise HTTPException(400,"Lastnega administratorskega računa tu ne spreminjaj.")
     if s.query(User).filter(User.email==e,User.id!=(target.id if target else -1)).first(): raise HTTPException(409,"E-naslov že obstaja.")
+    if b.role=="stranka" and (len(set(b.clients))!=1 or b.shared_access): raise HTTPException(400,"Portal zahteva eno stranko in ne dovoljuje skupnega dostopa.")
+    if target and ((target.role=="stranka") != (b.role=="stranka")): raise HTTPException(400,"Vloge portala in zaposlenega ni mogoče zamenjati; ustvari ločen račun.")
+    if target and target.role=="stranka" and set(b.clients)!=set(allowed_ids(s,target)): raise HTTPException(400,"Podjetja obstoječega portala ni mogoče zamenjati.")
     for cid in set(b.clients): can_client(s,u,cid)
     if not target: target=User(email=e,pw=hpw(b.password)); s.add(target); s.flush()
     target.email=e; target.role=b.role; target.active=b.active; target.session_version=(target.session_version or 0)+1
+    if target.role=="stranka": target.shared_access=False
     if b.shared_access is not None:
         if bool(target.shared_access) != b.shared_access: audit(s,u,"skupni_dostop_spremenjen",details={"user_id":target.id,"omogocen":b.shared_access})
         target.shared_access=b.shared_access
@@ -856,7 +912,7 @@ def update_shared_access(b:SharedAccessIn,u=Depends(me),s=Depends(db)):
     targets=s.query(User).filter(User.id.in_(set(b.user_ids))).all()
     if len(targets)!=len(set(b.user_ids)): raise HTTPException(404,"Uporabnik ne obstaja.")
     for target in targets:
-        if target.role=="admin": continue
+        if target.role in ("admin","stranka"): continue
         if b.enabled and not target.active: raise HTTPException(400,"Deaktiviranemu uporabniku ne moreš omogočiti skupnega dostopa.")
         if bool(target.shared_access)!=b.enabled:
             target.shared_access=b.enabled

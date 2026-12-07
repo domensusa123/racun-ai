@@ -201,5 +201,25 @@ class Workflow(unittest.TestCase):
             assigned=self.c.post(f"/api/invoices/{iid}/assign",headers=self.a,json={"client_id":cid,"revision":current["revision"]})
             self.assertEqual(assigned.status_code,200,assigned.text)
 
+    def test_zz_portal_isolation(self):
+        from copy import deepcopy
+        r=self.c.post("/api/employees",headers=self.a,json={"email":"portal@example.test","password":"Strong-test-123","role":"stranka","clients":[self.cid],"shared_access":False})
+        self.assertEqual(r.status_code,200,r.text)
+        login=self.c.post("/api/auth/login",json={"email":"portal@example.test","password":"Strong-test-123"})
+        self.assertEqual(login.status_code,200,login.text)
+        h={"Authorization":"Bearer "+login.json()["token"]}
+        self.assertEqual(self.c.get("/api/workspace",headers=h).status_code,403)
+        self.assertEqual(self.c.get("/api/invoices",headers=h).status_code,403)
+        self.assertEqual(self.c.get("/api/portal",headers=self.a).status_code,403)
+        self.assertEqual(self.c.get("/api/portal",headers=h).json()["documents"],[])
+        with patch.object(main,"extract",return_value=deepcopy(D)) as extract:
+            r=self.c.post("/api/portal/upload",headers=h,files={"files":("portal-test.pdf",b"%PDF-portal-test","application/pdf")})
+            self.assertEqual(r.status_code,200,r.text)
+            row=r.json()[0]; iid=row["id"]
+            self.assertNotIn("data",row); self.assertEqual(row["status"],"ocr_caka")
+            self.assertEqual(self.c.get(f"/api/invoices/{iid}/document",headers=h).status_code,403)
+            self.assertTrue(main.process_queued_invoice())
+            self.assertEqual(self.c.get("/api/portal",headers=h).json()["documents"][0]["id"],iid)
+            extract.assert_called_once()
 
 if __name__=='__main__':unittest.main()

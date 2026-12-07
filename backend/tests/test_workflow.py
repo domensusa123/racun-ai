@@ -166,4 +166,40 @@ class Workflow(unittest.TestCase):
         with patch.object(main,'extract',return_value=D.copy()):
             r=self.c.post(f"/api/invoices/{i['id']}/retry",headers=self.a);self.assertEqual(r.json()['status'],'pregled')
 
+    def test_z_durable_queue_and_suggestion(self):
+        from datetime import datetime, timedelta
+        from validation import davcna_ok
+        from copy import deepcopy
+        valid = [str(n) for n in range(10000000,10000200) if davcna_ok(str(n))]
+        data=deepcopy(D); data["kupec"]["davcna_stevilka"]=valid[0]
+        data["dobavitelj"]["davcna_stevilka"]=valid[1]
+        data["stevilka_racuna"]="QUEUE-TEST"
+        c=self.c.post("/api/clients",headers=self.a,json={"name":"Queue company","tax":valid[0]})
+        self.assertEqual(c.status_code,200,c.text); cid=c.json()["id"]
+        with patch.object(main,"extract",return_value=data) as extract:
+            r=self.c.post("/api/invoices",headers=self.a,data={"defer_ocr":"true"},files={"files":("queue-test.pdf",b"%PDF-queue-test","application/pdf")})
+            self.assertEqual(r.status_code,200,r.text); row=r.json()[0]; iid=row["id"]
+            self.assertEqual(row["status"],"ocr_caka")
+            extract.assert_not_called()
+            self.assertEqual(self.c.get(f"/api/invoices/{iid}/document",headers=self.a).content,b"%PDF-queue-test")
+            self.assertEqual(self.c.get(f"/api/invoices/{iid}/client-suggestion",headers=self.headers["other"]).status_code,404)
+            self.assertTrue(main.process_queued_invoice())
+            extract.assert_called_once()
+            current=next(x for x in self.c.get("/api/invoices",headers=self.a).json() if x["id"]==iid)
+            self.assertEqual(current["status"],"pregled")
+            self.assertEqual(self.c.get(f"/api/invoices/{iid}/client-suggestion",headers=self.a).json()["suggestion"]["id"],cid)
+            # Expired lease can be processed after a restart; the original is preserved.
+            with main.SessionLocal() as s:
+                i=s.get(main.Invoice,iid); i.status="obdelava"; i.ocr_lease=datetime.utcnow()-timedelta(minutes=21); s.commit()
+            self.assertTrue(main.process_queued_invoice())
+            self.assertEqual(extract.call_count,2)
+            current=next(x for x in self.c.get("/api/invoices",headers=self.a).json() if x["id"]==iid)
+            # If both parties are clients, never choose automatically.
+            c2=self.c.post("/api/clients",headers=self.a,json={"name":"Other queue company","tax":valid[1]})
+            self.assertEqual(c2.status_code,200,c2.text)
+            self.assertIsNone(self.c.get(f"/api/invoices/{iid}/client-suggestion",headers=self.a).json()["suggestion"])
+            assigned=self.c.post(f"/api/invoices/{iid}/assign",headers=self.a,json={"client_id":cid,"revision":current["revision"]})
+            self.assertEqual(assigned.status_code,200,assigned.text)
+
+
 if __name__=='__main__':unittest.main()

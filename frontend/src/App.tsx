@@ -119,7 +119,7 @@ export default function App() {
   const [month, setMonth] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("");
   const [docUrl, setDocUrl] = useState("");
-  const [suggestion,setSuggestion]=useState<{id:number;name:string;tax:string;kind:string}|null>(null);
+  const [suggestion,setSuggestion]=useState<{id:number;name:string;tax:string;kind:string;invoiceId:number}|null>(null);
   const [kindFilter,setKindFilter]=useState("");
   const [backgroundOCR,setBackgroundOCR]=useState(true);
   const [companyForm, setCompanyForm] = useState<any>({name:"",tax:"",registration:"",address:"",contact:"",minimax_org:""});
@@ -130,7 +130,7 @@ export default function App() {
   const canEdit = canApprove || profile?.role === "zaposleni";
 
 
-  const logout = () => { batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setChecked(new Set()); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setTab("dashboard"); };
+  const logout = () => { batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setChecked(new Set()); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setKindFilter(""); setSuggestion(null); setTab("dashboard"); };
   const api = async (path: string, opt: RequestInit = {}) => {
     const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), ...(tok ? { Authorization: "Bearer " + tok } : {}) } });
     if (r.status === 401 && tok && localStorage.getItem("tok")===tok) logout();
@@ -208,7 +208,7 @@ export default function App() {
   useEffect(()=>{
     let active=true; setSuggestion(null);
     if(tok && sel && !sel.client_id && sel.status==="pregled" && !dirty)
-      api(`/invoices/${sel.id}/client-suggestion`).then(r=>r.json()).then(r=>{if(active)setSuggestion(r.suggestion);}).catch(()=>{});
+      api(`/invoices/${sel.id}/client-suggestion`).then(r=>r.json()).then(r=>{if(active)setSuggestion(r.suggestion?{...r.suggestion,invoiceId:sel.id}:null);}).catch(()=>{});
     return ()=>{active=false;};
   },[tok,sel?.id,sel?.revision,sel?.status,dirty]);
 
@@ -599,7 +599,7 @@ export default function App() {
                     <div className="mb-1 flex items-center gap-2 font-semibold"><Ico n="alert" c="w-4 h-4" />Za pregled</div>
                     <ul className="list-disc space-y-0.5 pl-5">{sel.warnings.map(w => <li key={w}>{w}</li>)}</ul>
                   </div>)}
-                {canEdit && !sel.client_id && !locked && !dirty && suggestion && <div className="rounded-lg border border-blue-200 bg-blue-50 text-blue-900 p-3 space-y-2"><p className="font-semibold">Predlagana poslovna stranka: {suggestion.name}</p><p className="text-sm">Davčna številka: {suggestion.tax}. Pred dodelitvijo preveri original in kupca/dobavitelja.</p><button className={btnP} disabled={busy} onClick={async()=>{if(!window.confirm("Potrjuješ dodelitev dokumenta tej stranki?"))return;setBusy(true);try{const result=await (await jpost(`/invoices/${sel.id}/assign`,{client_id:suggestion.id,revision:sel.revision})).json();setSel(result);setSuggestion(null);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}}}>Potrdi predlagano stranko</button></div>}
+                {canEdit && !sel.client_id && !locked && !dirty && suggestion && suggestion.invoiceId===sel.id && <div className="rounded-lg border border-blue-200 bg-blue-50 text-blue-900 p-3 space-y-2"><p className="font-semibold">Predlagana poslovna stranka: {suggestion.name}</p><p className="text-sm">Davčna številka: {suggestion.tax}. Pred dodelitvijo preveri original in kupca/dobavitelja.</p><button className={btnP} disabled={busy} onClick={async()=>{if(!window.confirm("Potrjuješ dodelitev dokumenta tej stranki?"))return;setBusy(true);try{const result=await (await jpost(`/invoices/${sel.id}/assign`,{client_id:suggestion.id,revision:sel.revision})).json();setSel(result);setSuggestion(null);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}}}>Potrdi predlagano stranko</button></div>}
                 {admin && !sel.client_id && !locked && clients.length>0 && <select className={inp} defaultValue="" onChange={async e=>{if(!e.target.value)return;try{setSel(await (await jpost(`/invoices/${sel.id}/assign`,{client_id:Number(e.target.value),revision:sel.revision})).json());await load();}catch(e:any){setMsg(e.message);}}}><option value="">Dodeli obstoječi račun poslovni stranki</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>}
                 <div className="grid gap-4 xl:grid-cols-2 items-start">
                 {docUrl&&<div className="rounded-xl overflow-hidden border border-slate-200"><p className="p-2 text-sm font-semibold">Originalni dokument</p>{sel.mime==="application/pdf"?<iframe title="Originalni račun" src={docUrl} className="w-full h-[620px]"/>:<img src={docUrl} alt="Originalni račun" className="max-h-[450px] w-full object-contain"/>}</div>}

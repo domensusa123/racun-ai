@@ -1,0 +1,8 @@
+# Testna nadgradnja – brez sprememb Minimax API
+
+- PWA: manifest, namestitev na začetni zaslon, mobilna navigacija, ikona. Ne shranjuje računov ali API podatkov v service-worker cache; brez interneta je prikazano obvestilo, ne obljubljamo offline obdelave. Kamera uporablja obstoječ foto-vnos. Napredni obrez in večstranski sken še nista implementirana.
+- OCR v ozadju: izbirno, dokument se shrani pred obdelavo; šele po sprejemu vseh datotek lahko uporabnik zapre brskalnik. Čakalna vrsta v bazi se po restartu nadaljuje; zastareli lease se ponovno prevzame po 20 minutah. Na Render Free delovanje 24/7 ni zagotovljeno. Za produkcijo uporabiti trajno PostgreSQL bazo in vedno aktiven servis; preveriti sočasnost, limite in porabo AI. Ob napaki je original shranjen.
+- Predlaganje stranke: ob natančnem ujemanju veljavne slovenske davčne številke in samo eni stranki v celotni bazi; ne razkrije nedostopne stranke. Dodelitev zahteva človeško potrditev. Ne ugiba pri dveh ujemanjih. OCR ne zagotavlja pravilnosti davčne številke. Izbirni filter prejeti/izdani/nerazvrščeni. OCR vir je samo ocena AI.
+- Brez posega v Minimax API, eSLOG, obstoječi ZIP, produkcijsko bazo ali Render nastavitve.
+- Odprto: portal za stranke z izolacijo pravic, varen namenski e-poštni uvoz, učenje iz popravkov, kontiranje, napredni OCR/skeniranje, varnostna nadgradnja, backup/restore. Za produkcijo najprej test na ločeni bazi in anonimiziranih dokumentih; pred migracijo preverjena kopija in obnovitev. Za e-pošto ni dovoljeno uporabiti produkcijskih ključev v repozitoriju.
+- CI preverja testno SQLite bazo z lažnim OCR/Minimax in frontend build. Produkcijski PostgreSQL in resnični mobilni brskalniki niso preverjeni.

@@ -2,7 +2,7 @@ name: Račun AI – upgrade checks
 on:
   pull_request:
   push:
-    branches: [racun-ai-mobile-ocr-test]
+    branches: [racun-ai-mobile-ocr-test, racun-ai-quality-test]
 permissions:
   contents: read
 jobs:

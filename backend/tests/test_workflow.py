@@ -300,4 +300,47 @@ class Workflow(unittest.TestCase):
         self.assertEqual(sum("id" in row for row in rows),1,rows)
         self.assertEqual(sum("error" in row for row in rows),3,rows)
 
+    def test_zzzzz_two_factor_security(self):
+        import security
+        from time import time
+        self.assertEqual(security.code_at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",1,8),"94287082")
+        with patch.object(main,"throttle",return_value=None):
+            email="2fa-test@example.test";pw="Strong-test-123"
+            r=self.c.post("/api/employees",headers=self.a,json={"email":email,"password":pw,"role":"stranka","clients":[self.cid]})
+            self.assertEqual(r.status_code,200,r.text)
+            def login(otp=""):
+                return self.c.post("/api/auth/login",json={"email":email,"password":pw,"otp":otp})
+            initial=login();self.assertEqual(initial.status_code,200)
+            h={"Authorization":"Bearer "+initial.json()["token"]}
+            self.assertEqual(self.c.post("/api/security/setup",headers=h,json={"password":"wrong"}).status_code,403)
+            setup=self.c.post("/api/security/setup",headers=h,json={"password":pw});self.assertEqual(setup.status_code,200,setup.text)
+            secret=setup.json()["secret"];otp=security.code_at(secret,int(time()//30))
+            enabled=self.c.post("/api/security/enable",headers=h,json={"password":pw,"otp":otp});self.assertEqual(enabled.status_code,200,enabled.text)
+            self.assertEqual(self.c.get("/api/security",headers=h).status_code,401)
+            self.assertEqual(login().status_code,401);self.assertEqual(login(otp).status_code,401)
+            codes=enabled.json()["recovery_codes"];self.assertEqual(len(codes),10)
+            valid=login(codes[0]);self.assertEqual(valid.status_code,200,valid.text)
+            self.assertEqual(login(codes[0]).status_code,401)
+            h={"Authorization":"Bearer "+valid.json()["token"]}
+            self.assertEqual(self.c.get("/api/security",headers=h).json(),{"enabled":True,"recovery_remaining":9})
+            with main.SessionLocal() as s:
+                u=s.query(main.User).filter_by(email=email).one()
+                self.assertNotEqual(u.totp_secret,secret);self.assertNotIn(codes[1],u.recovery_hashes)
+            disabled=self.c.post("/api/security/disable",headers=h,json={"password":pw,"otp":codes[1]});self.assertEqual(disabled.status_code,200,disabled.text)
+            self.assertEqual(self.c.get("/api/security",headers=h).status_code,401)
+            again=login();self.assertEqual(again.status_code,200)
+            h={"Authorization":"Bearer "+again.json()["token"]}
+            self.assertEqual(self.c.post("/api/security/logout-all",headers=h,json={"password":pw}).status_code,200)
+            self.assertEqual(self.c.get("/api/security",headers=h).status_code,401)
+
+    def test_quality_warnings(self):
+        from copy import deepcopy
+        from validation import dec
+        d=deepcopy(D);d["datum_zapadlosti"]="2026-01-01";d["ocr_polja"]={"dobavitelj.iban":{"zaupanje":"nizko"},"vec_racunov":True}
+        warnings=validate(d)
+        self.assertTrue(any("Nizka zanesljivost OCR" in w for w in warnings))
+        self.assertTrue(any("več samostojnih računov" in w for w in warnings))
+        self.assertTrue(any("pred datumom izdaje" in w for w in warnings))
+        self.assertIsNone(dec("1e999999999"))
+
 if __name__=='__main__':unittest.main()

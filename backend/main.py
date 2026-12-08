@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from validation import validate, dec, tax_number, normalize, davcna_ok
 from sqlalchemy import inspect, text, or_, Boolean, UniqueConstraint, JSON, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, create_engine, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base, sessionmaker, defer
 
 SECRET = os.environ["JWT_SECRET"]            # obvezno; brez tega se strežnik ne zažene
@@ -34,6 +35,7 @@ class User(Base):
     email = Column(String, unique=True, index=True)
     pw = Column(String)
     display_name = Column(String(120), default="", nullable=False)
+    requested_company = Column(String(200), default="", nullable=False)
     role = Column(String, default="racunovodja")
     active = Column(Boolean, default=True)
     session_version = Column(Integer, default=0)
@@ -115,7 +117,7 @@ class Audit(Base):
 
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
-    additions = {"users": {"display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
+    additions = {"users": {"requested_company": "VARCHAR(200) DEFAULT '' NOT NULL", "display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
                  "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "ocr_lease": "TIMESTAMP"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
@@ -227,6 +229,33 @@ def register(c: Cred, request: Request, s=Depends(db)):
     u.last_login = u.last_seen = datetime.utcnow()
     s.add(u); s.commit()
     return token(u)
+
+
+class ClientRegistration(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=10, max_length=256)
+    company: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/auth/register-client", status_code=201)
+def register_client(b: ClientRegistration, request: Request, s=Depends(db)):
+    throttle(request)
+    email = b.email.strip().lower()
+    company = " ".join(b.company.split())
+    if not company or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(400, "Vpiši veljaven e-naslov in naziv podjetja.")
+    conflict = "Registracija s tem e-naslovom ni mogoča."
+    if email == os.getenv("ADMIN_EMAIL", "").strip().lower():
+        raise HTTPException(409, conflict)
+    user = User(email=email, pw=hpw(b.password), role="stranka", requested_company=company,
+                last_login=datetime.utcnow(), last_seen=datetime.utcnow())
+    s.add(user)
+    try:
+        s.commit()
+    except IntegrityError:
+        s.rollback()
+        raise HTTPException(409, conflict) from None
+    return token(user)
 
 
 @app.post("/api/auth/login")
@@ -476,8 +505,10 @@ def portal_row(i, delivery):
 
 @app.get("/api/portal")
 def portal_snapshot(response:Response,u=Depends(portal_me),s=Depends(db)):
-    c=portal_company(s,u)
     response.headers["Cache-Control"]="no-store"
+    if not allowed_ids(s,u):
+        return {"company":u.requested_company,"connected":False,"pending":True,"documents":[]}
+    c=portal_company(s,u)
     rows=s.query(Invoice).options(defer(Invoice.file)).filter_by(client_id=c.id,user_id=u.id).order_by(Invoice.id.desc()).limit(200).all()
     deliveries = dict(s.query(Push.invoice_id, Push.status).filter(
         Push.invoice_id.in_([i.id for i in rows]), Push.status.in_(("ok", "pending", "unknown"))
@@ -1097,7 +1128,7 @@ class EmployeeIn(BaseModel):
 @app.get("/api/employees")
 def employees(u=Depends(me),s=Depends(db)):
     require(u)
-    return [{"id":x.id,"email":x.email,"display_name":x.display_name,"role":x.role,"active":x.active,"shared_access":shared(x),"last_login":x.last_login.isoformat()+"Z" if x.last_login else None,"last_seen":x.last_seen.isoformat()+"Z" if x.last_seen else None,"recently_active":bool(x.active and x.last_seen and datetime.utcnow()-x.last_seen < timedelta(minutes=2)),"clients":allowed_ids(s,x)} for x in s.query(User).order_by(User.email)]
+    return [{"id":x.id,"email":x.email,"display_name":x.display_name,"requested_company":x.requested_company,"role":x.role,"active":x.active,"shared_access":shared(x),"last_login":x.last_login.isoformat()+"Z" if x.last_login else None,"last_seen":x.last_seen.isoformat()+"Z" if x.last_seen else None,"recently_active":bool(x.active and x.last_seen and datetime.utcnow()-x.last_seen < timedelta(minutes=2)),"clients":allowed_ids(s,x)} for x in s.query(User).order_by(User.email)]
 
 
 def save_employee(b,s,u,target=None):
@@ -1108,9 +1139,11 @@ def save_employee(b,s,u,target=None):
     if target and target.id==u.id: raise HTTPException(400,"Lastnega administratorskega računa tu ne spreminjaj.")
     if s.query(User).filter(User.email==e,User.id!=(target.id if target else -1)).first(): raise HTTPException(409,"E-naslov že obstaja.")
     if b.role=="stranka" and e==os.getenv("ADMIN_EMAIL","").strip().lower(): raise HTTPException(400,"Administratorski e-naslov ni dovoljen za portal.")
-    if b.role=="stranka" and (len(set(b.clients))!=1 or b.shared_access): raise HTTPException(400,"Portal zahteva eno stranko in ne dovoljuje skupnega dostopa.")
+    existing_clients = set(allowed_ids(s,target)) if target and target.role=="stranka" else set()
+    pending_client = target and target.role=="stranka" and not existing_clients
+    if b.role=="stranka" and (len(set(b.clients)) not in ((0,1) if pending_client else (1,)) or b.shared_access): raise HTTPException(400,"Portal zahteva eno stranko in ne dovoljuje skupnega dostopa.")
     if target and ((target.role=="stranka") != (b.role=="stranka")): raise HTTPException(400,"Vloge portala in zaposlenega ni mogoče zamenjati; ustvari ločen račun.")
-    if target and target.role=="stranka" and set(b.clients)!=set(allowed_ids(s,target)): raise HTTPException(400,"Podjetja obstoječega portala ni mogoče zamenjati.")
+    if existing_clients and set(b.clients)!=existing_clients: raise HTTPException(400,"Podjetja obstoječega portala ni mogoče zamenjati.")
     for cid in set(b.clients): can_client(s,u,cid)
     if not target: target=User(email=e,pw=hpw(b.password)); s.add(target); s.flush()
     target.email=e; target.role=b.role; target.active=b.active; target.session_version=(target.session_version or 0)+1
@@ -1155,7 +1188,11 @@ def create_employee(b:EmployeeIn,u=Depends(me),s=Depends(db)):
 
 @app.put("/api/employees/{uid}")
 def edit_employee(uid:int,b:EmployeeIn,u=Depends(me),s=Depends(db)):
-    require(u); target=s.get(User,uid)
+    require(u)
+    write_lock(s)
+    if engine.dialect.name == "sqlite":
+        s.execute(text("UPDATE users SET id = id WHERE 0"))
+    target=s.get(User,uid)
     if not target: raise HTTPException(404,"Uporabnik ne obstaja.")
     return save_employee(b,s,u,target)
 

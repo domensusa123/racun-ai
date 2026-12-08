@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 type PortalDocument = {id:number; filename:string; kind:string|null; status:string; delivery:string|null};
-type Snapshot = {company:string; connected:boolean; documents:PortalDocument[]};
+type Snapshot = {company:string; connected:boolean; pending?:boolean; documents:PortalDocument[]};
 const button = "rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50";
 const field = "w-full rounded-lg border border-slate-300 px-3 py-2";
 const labels: Record<string,string> = {
@@ -15,7 +15,10 @@ async function request(path:string, token:string, options:RequestInit={}) {
   if (token) headers.set("Authorization", `Bearer ${token}`);
   const response = await fetch(`/api${path}`, {...options, headers});
   const data = await response.json();
-  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Zahteva ni uspela.");
+  if (!response.ok) {
+    const error = new Error(typeof data.detail === "string" ? data.detail : "Preveri vnesene podatke.");
+    throw Object.assign(error, {status:response.status});
+  }
   return data;
 }
 
@@ -23,6 +26,7 @@ export default function ClientPortal() {
   const [token,setToken] = useState(()=>sessionStorage.getItem("portalToken") || "");
   const [snapshot,setSnapshot] = useState<Snapshot|null>(null);
   const [company,setCompany] = useState("");
+  const [register,setRegister] = useState(false);
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState("");
   const refresh = async (value:string) => setSnapshot(await request("/portal",value));
@@ -35,7 +39,13 @@ export default function ClientPortal() {
         const value = await request("/portal",token);
         if (active) setSnapshot(value);
       } catch (error) {
-        if (active) setMessage((error as Error).message);
+        if (active) {
+          if ((error as {status?:number}).status === 401) {
+            sessionStorage.removeItem("portalToken");
+            setToken(""); setSnapshot(null);
+            setMessage("Prijavi se znova.");
+          } else setMessage((error as Error).message);
+        }
       }
     };
     void poll();
@@ -63,21 +73,32 @@ export default function ClientPortal() {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
         void action(async()=>{
-          const data = await request("/auth/login","",{
+          const data = await request(register ? "/auth/register-client" : "/auth/login","",{
             method:"POST",headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({email:form.get("email"),password:form.get("password")}),
+            body:JSON.stringify(Object.fromEntries(form)),
           });
           if (data.role !== "stranka") throw new Error("Uporabi prijavo za zaposlene.");
           await refresh(data.token);
           sessionStorage.setItem("portalToken",data.token);
           setToken(data.token);
+          setRegister(false);
         });
       }}>
         <label className="block">E-pošta<input className={field} name="email" type="email" autoComplete="username" required/></label>
-        <label className="block">Geslo<input className={field} name="password" type="password" autoComplete="current-password" required/></label>
-        <button className={button} disabled={busy}>Prijava</button>
+        {register && <label className="block">Naziv podjetja<input className={field} name="company" maxLength={200} autoComplete="organization" required/></label>}
+        <label className="block">Geslo<input className={field} name="password" type="password" autoComplete={register ? "new-password" : "current-password"} minLength={register ? 10 : undefined} maxLength={256} required/></label>
+        <div className="flex flex-wrap items-center gap-3">
+          <button className={button} disabled={busy}>{register ? "Ustvari račun za stranko" : "Prijava"}</button>
+          <button className="underline" type="button" disabled={busy} onClick={()=>{setRegister(!register);setMessage("");}}>
+            {register ? "Nazaj na prijavo" : "Registriraj se kot stranka"}
+          </button>
+        </div>
       </form>}
-      {snapshot && <>
+      {snapshot?.pending && <section className="space-y-2 rounded-xl border bg-white p-5">
+        <h2 className="font-bold">{snapshot.company || "Poslovna stranka"}</h2>
+        <p>Registracija je zaključena. Ko računovodja poveže tvoje podjetje, lahko začneš nalagati dokumente.</p>
+      </section>}
+      {snapshot && !snapshot.pending && <>
         <section className="space-y-4 rounded-xl border bg-white p-5">
           <h2 className="font-bold">{snapshot.company}</h2>
           <form className="space-y-3" onSubmit={event=>{

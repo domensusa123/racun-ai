@@ -1,0 +1,137 @@
+import { useEffect, useState } from "react";
+
+type PortalDocument = {id:number; filename:string; kind:string|null; status:string; delivery:string|null};
+type Snapshot = {company:string; connected:boolean; documents:PortalDocument[]};
+const button = "rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50";
+const field = "w-full rounded-lg border border-slate-300 px-3 py-2";
+const labels: Record<string,string> = {
+  racun:"Račun", dokument:"Dokument", bancni_izpisek:"Bančni izpisek",
+  neznano:"Vrsta potrebuje pregled", ocr_caka:"Čaka na obdelavo",
+  obdelava:"V obdelavi", ocr_napaka:"Napaka pri branju", arhiviran:"Arhiviran",
+};
+
+async function request(path:string, token:string, options:RequestInit={}) {
+  const headers = new Headers(options.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(`/api${path}`, {...options, headers});
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Zahteva ni uspela.");
+  return data;
+}
+
+export default function ClientPortal() {
+  const [token,setToken] = useState(()=>sessionStorage.getItem("portalToken") || "");
+  const [snapshot,setSnapshot] = useState<Snapshot|null>(null);
+  const [company,setCompany] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [message,setMessage] = useState("");
+  const refresh = async (value:string) => setSnapshot(await request("/portal",value));
+
+  useEffect(()=>{
+    if (!token) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const value = await request("/portal",token);
+        if (active) setSnapshot(value);
+      } catch (error) {
+        if (active) setMessage((error as Error).message);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 8000);
+    return ()=>{active=false; window.clearInterval(timer);};
+  },[token]);
+
+  const action = async (run:()=>Promise<void>) => {
+    setBusy(true);
+    setMessage("");
+    try { await run(); } catch (error) { setMessage((error as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  return <main className="min-h-screen bg-slate-50 p-5 text-slate-900">
+    <div className="mx-auto max-w-3xl space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold">Račun AI · Portal za stranke</h1>
+        {token ? <button disabled={busy} className="underline" onClick={()=>{
+          sessionStorage.removeItem("portalToken"); setToken(""); setSnapshot(null); setCompany(""); setMessage("");
+        }}>Odjava</button> : <a className="underline" href="/">Prijava za zaposlene</a>}
+      </header>
+      {message && <p role="status" className="rounded-lg bg-white p-3">{message}</p>}
+      {!token && <form className="max-w-sm space-y-4 rounded-xl border bg-white p-5" onSubmit={event=>{
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        void action(async()=>{
+          const data = await request("/auth/login","",{
+            method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({email:form.get("email"),password:form.get("password")}),
+          });
+          if (data.role !== "stranka") throw new Error("Uporabi prijavo za zaposlene.");
+          await refresh(data.token);
+          sessionStorage.setItem("portalToken",data.token);
+          setToken(data.token);
+        });
+      }}>
+        <label className="block">E-pošta<input className={field} name="email" type="email" autoComplete="username" required/></label>
+        <label className="block">Geslo<input className={field} name="password" type="password" autoComplete="current-password" required/></label>
+        <button className={button} disabled={busy}>Prijava</button>
+      </form>}
+      {snapshot && <>
+        <section className="space-y-4 rounded-xl border bg-white p-5">
+          <h2 className="font-bold">{snapshot.company}</h2>
+          <form className="space-y-3" onSubmit={event=>{
+            event.preventDefault();
+            const form = event.currentTarget;
+            const data = new FormData(form);
+            const files = data.getAll("files");
+            if (files.length > 10) {setMessage("Izberi največ 10 datotek naenkrat."); return;}
+            void action(async()=>{
+              const results = await request("/portal/upload",token,{method:"POST",body:data});
+              const errors = results.filter((r:{error?:string})=>r.error);
+              setMessage(errors.length ? errors.map((r:{filename:string;error:string})=>`${r.filename} – ${r.error}`).join("\n") : "Dokumenti so oddani v obdelavo.");
+              form.reset();
+              await refresh(token);
+            });
+          }}>
+            <label className="block">Dokumenti (PDF, JPG, PNG, WEBP)<input className={field} type="file" name="files" accept=".pdf,.jpg,.jpeg,.png,.webp" multiple required/></label>
+            <button className={button} disabled={busy}>Naloži dokumente</button>
+          </form>
+        </section>
+        <section className="space-y-3 rounded-xl border bg-white p-5">
+          <h2 className="font-bold">Oddani dokumenti</h2>
+          {snapshot.connected
+            ? <label className="block">Naziv podjetja za oddajo računa v Minimax<input className={field} value={company} maxLength={200} onChange={event=>setCompany(event.target.value)} placeholder={snapshot.company}/></label>
+            : <p className="text-sm text-slate-600">Računovodja mora povezati podjetje z Minimaxom.</p>}
+          <ul className="divide-y">
+            {snapshot.documents.map(doc=><li className="flex flex-wrap items-center justify-between gap-3 py-3" key={doc.id}>
+              <div><p className="break-all font-medium">{doc.filename}</p><p className="text-sm text-slate-600">{
+                doc.delivery === "ok" ? "Oddan v Minimax" :
+                doc.delivery ? "Preveri izid oddaje v Minimaxu" : labels[doc.kind || doc.status] || "Oddan"
+              }</p></div>
+              {doc.kind && doc.kind !== "neznano" && <button className="underline" disabled={busy} onClick={()=>void action(async()=>{
+                const result = await fetch(`/api/portal/documents/${doc.id}/export`,{headers:{Authorization:`Bearer ${token}`}});
+                if (!result.ok) throw new Error((await result.json()).detail || "Izvoz ni uspel.");
+                const blob = await result.blob();
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.download = doc.filename.replace(/\.[^.]+$/, "") + (blob.type === "application/pdf" ? ".pdf" : "_minimax.zip");
+                link.click();
+                setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+              })}>Prenesi</button>}
+              {snapshot.connected && doc.kind === "racun" && !doc.delivery && <button className={button} disabled={busy || !company.trim()} onClick={()=>void action(async()=>{
+                try {
+                  await request(`/portal/documents/${doc.id}/minimax`,token,{
+                    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({company}),
+                  });
+                  setMessage("Račun je oddan v Minimax.");
+                } finally {await refresh(token);}
+              })}>Pošlji v Minimax</button>}
+            </li>)}
+          </ul>
+          {!snapshot.documents.length && <p className="text-sm text-slate-600">Dokumentov še ni.</p>}
+        </section>
+      </>}
+    </div>
+  </main>;
+}

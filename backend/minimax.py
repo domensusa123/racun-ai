@@ -95,6 +95,40 @@ class Client:
                 ours = name
         return {"organizacija": ours, "najdena": ours is not None, "organizacije": lst}
 
+    def can_access_organisation(self, org_id):
+        page, page_size = 1, 100
+        while True:
+            result = self.request("GET", "currentuser/orgs", params={
+                "CurrentPage": page, "PageSize": page_size,
+            }).json()
+            rows = result if isinstance(result, list) else result.get("Rows", [])
+            for row in rows:
+                org = row.get("Organisation") or row
+                if str(org.get("ID") or org.get("OrganisationId")) == str(org_id):
+                    return str(row.get("APIAccess") or "").upper() not in {"N", "NO", "FALSE"}
+            if isinstance(result, list) or not rows or page * (result.get("PageSize") or page_size) >= result.get("TotalRows", 0):
+                return False
+            page += 1
+
+    def add_inbox_invoice(self, label, pdf, description):
+        response = self.request("POST", f"orgs/{self.org_id}/inbox", json={
+            "InboxType": "PR",
+            "Description": description,
+            "Attachments": [{
+                "AttachmentFileName": label + ".pdf",
+                "AttachmentMimeType": "application/pdf",
+                "AttachmentData": base64.b64encode(pdf).decode("ascii"),
+            }],
+        })
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        if isinstance(payload, dict) and payload.get("InboxId"):
+            return str(payload["InboxId"])
+        location = response.headers.get("Location", "").rstrip("/")
+        return location.rsplit("/", 1)[-1] if location else None
+
     # --- stranke
     def search_customers(self, text):
         r = self.request("GET", f"orgs/{self.org_id}/customers", params={"SearchString": text, "CurrentPage": 1, "PageSize": 20})

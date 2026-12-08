@@ -2,7 +2,8 @@
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
-createRoot(document.getElementById("root")!).render(<App />);
+import ClientPortal from "./ClientPortal";
+createRoot(document.getElementById("root")!).render(new URLSearchParams(location.search).has("portal") ? <ClientPortal /> : <App />);
 
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   window.addEventListener("load",()=>{navigator.serviceWorker.register("/sw.js").catch(()=>{});});

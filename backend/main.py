@@ -510,9 +510,11 @@ def portal_snapshot(response:Response,u=Depends(portal_me),s=Depends(db)):
         return {"company":u.requested_company,"connected":False,"pending":True,"documents":[]}
     c=portal_company(s,u)
     rows=s.query(Invoice).options(defer(Invoice.file)).filter_by(client_id=c.id,user_id=u.id).order_by(Invoice.id.desc()).limit(200).all()
-    deliveries = dict(s.query(Push.invoice_id, Push.status).filter(
-        Push.invoice_id.in_([i.id for i in rows]), Push.status.in_(("ok", "pending", "unknown"))
-    ).all())
+    deliveries = {}
+    for iid, status, kind in s.query(Push.invoice_id, Push.status, Push.kind).filter(
+        Push.invoice_id.in_([i.id for i in rows])
+    ).order_by(Push.id).all():
+        deliveries[iid] = "draft" if status == "ok" and kind != "nabiralnik" else status
     return {"company":c.name,"connected":mm_ready(c),
             "documents":[portal_row(i, deliveries.get(i.id)) for i in rows]}
 
@@ -550,6 +552,8 @@ def portal_send(iid: int, b: InboxSend, u=Depends(portal_me), s=Depends(db)):
         raise HTTPException(409, "Za pošiljanje mora biti dokument prepoznan kot račun.")
     if s.query(Push).filter(Push.invoice_id==i.id, Push.status.in_(("ok", "pending", "unknown"))).first():
         raise HTTPException(409, "Dokument je že oddan ali čaka na preverjanje v Minimaxu.")
+    if _local_dup(s,u,i):
+        raise HTTPException(409, "Račun istega dobavitelja z isto številko je že oddan ali čaka na preverjanje.")
     try:
         # The inbox receives the source PDF for accounting review.
         pdf = documents.pdf(i.file, i.mime)
@@ -878,6 +882,25 @@ def _local_dup(s, u, i):
             return j.id
 
 
+@app.get("/api/invoices/{iid}/duplicates")
+def duplicate_documents(iid: int, u=Depends(me), s=Depends(db)):
+    invoice = own(s,u,iid)
+    data = invoice.data or {}
+    supplier, number = _key(data)
+    if documents.kind(data) != documents.INVOICE or not supplier or not number:
+        return []
+    query = visible(s,u).filter(
+        Invoice.client_id==invoice.client_id, Invoice.id!=iid,
+        func.lower(func.trim(Invoice.data["stevilka_racuna"].as_string()))==number,
+    )
+    if invoice.client_id is None:
+        query = query.filter(Invoice.user_id==invoice.user_id)
+    return [{"id":other.id,"filename":other.filename,"status":other.status}
+            for other in query.options(defer(Invoice.file)).order_by(Invoice.id.desc())
+            if documents.kind(other.data or {}) == documents.INVOICE
+            and _key(other.data or {}) == (supplier, number)]
+
+
 def _find_partner(c, d):
     dob = d.get("dobavitelj") or {}
     return c.find_customer(tax=dob.get("davcna_stevilka"), reg=dob.get("maticna_stevilka"),
@@ -891,7 +914,7 @@ def mm_status(u=Depends(me), s=Depends(db)):
         return {"nastavljeno": False, "povezano": False, "sporocilo": "Poverilnice za Minimax še niso vnesene na strežniku."}
     try:
         st = _minimax_client(s, u, {}).status(); s.commit()
-        msg = None if minimax.configured() else "Povezava deluje. Na strežniku vpiši še MINIMAX_ORG_ID (izberi s seznama spodaj)."
+        msg = None if minimax.configured() else "Povezava deluje. ID organizacije vpiši pri podjetju v zavihku Stranke."
         return {"nastavljeno": minimax.configured(), "povezano": True, "sporocilo": msg, **(st if u.role=="admin" else {"organizacija":None})}
     except Exception as e:
         s.commit()

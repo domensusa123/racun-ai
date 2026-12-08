@@ -8,6 +8,9 @@ const labels: Record<string,string> = {
   racun:"Račun", dokument:"Dokument", bancni_izpisek:"Bančni izpisek",
   neznano:"Vrsta potrebuje pregled", ocr_caka:"Čaka na obdelavo",
   obdelava:"V obdelavi", ocr_napaka:"Napaka pri branju", arhiviran:"Arhiviran",
+  pregled:"Za pregled", potrjen:"Potrjen", ok:"Poslano v Minimax",
+  draft:"Osnutek v Minimaxu", pending:"Pošiljanje v Minimax",
+  unknown:"Preveri izid oddaje v Minimaxu", error:"Napaka pri oddaji v Minimax",
 };
 
 async function request(path:string, token:string, options:RequestInit={}) {
@@ -127,8 +130,7 @@ export default function ClientPortal() {
           <ul className="divide-y">
             {snapshot.documents.map(doc=><li className="flex flex-wrap items-center justify-between gap-3 py-3" key={doc.id}>
               <div><p className="break-all font-medium">{doc.filename}</p><p className="text-sm text-slate-600">{
-                doc.delivery === "ok" ? "Oddan v Minimax" :
-                doc.delivery ? "Preveri izid oddaje v Minimaxu" : labels[doc.kind || doc.status] || "Oddan"
+                [doc.kind && labels[doc.kind], labels[doc.status === "arhiviran" ? doc.status : doc.delivery || doc.status] || "Naloženo"].filter(Boolean).join(" · ")
               }</p></div>
               {doc.kind && doc.kind !== "neznano" && <button className="underline" disabled={busy} onClick={()=>void action(async()=>{
                 const result = await fetch(`/api/portal/documents/${doc.id}/export`,{headers:{Authorization:`Bearer ${token}`}});
@@ -140,7 +142,7 @@ export default function ClientPortal() {
                 link.click();
                 setTimeout(()=>URL.revokeObjectURL(link.href),60000);
               })}>Prenesi</button>}
-              {snapshot.connected && doc.kind === "racun" && !doc.delivery && <button className={button} disabled={busy || !company.trim()} onClick={()=>void action(async()=>{
+              {snapshot.connected && doc.kind === "racun" && (!doc.delivery || doc.delivery === "error") && <button className={button} disabled={busy || !company.trim()} onClick={()=>void action(async()=>{
                 try {
                   await request(`/portal/documents/${doc.id}/minimax`,token,{
                     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({company}),

@@ -203,6 +203,8 @@ export default function App() {
   const [hints,setHints]=useState<{field:string;value:string;samples:number;invoiceId:number;revision:number}[]>([]);
   const [backgroundOCR,setBackgroundOCR]=useState(true);
   const [companyForm, setCompanyForm] = useState<any>({name:"",tax:"",registration:"",address:"",contact:"",minimax_org:""});
+  const [onboarding,setOnboarding] = useState({mode:"company",accountId:"",email:"",name:"",password:""});
+  const [savingCompany,setSavingCompany] = useState(false);
   const [employeeForm, setEmployeeForm] = useState<any>({email:"",display_name:"",password:"",role:"zaposleni",active:true,clients:[]});
   const [nameEdit, setNameEdit] = useState<{id:number;value:string}|null>(null);
   const admin = profile?.role === "admin";
@@ -287,7 +289,29 @@ export default function App() {
     setTab("employees");
     requestAnimationFrame(()=>document.getElementById("account-editor")?.scrollIntoView({block:"start"}));
   };
-  const saveCompany = async () => { try { await jpost(companyForm.id?`/clients/${companyForm.id}`:"/clients",companyForm,companyForm.id?"PUT":"POST"); await refreshWorkspace(); setCompanyForm({name:"",tax:"",registration:"",address:"",contact:"",minimax_org:""});setMsg("✔ Stranka shranjena."); } catch(e:any){setMsg(e.message);} };
+  const saveCompany = async () => {
+    if(savingCompany)return;
+    const mode=companyForm.id?"company":onboarding.mode;
+    if(mode==="existing"&&!onboarding.accountId){setMsg("Izberi račun stranke.");return;}
+    setSavingCompany(true);
+    try {
+      if(mode==="company"){
+        await jpost(companyForm.id?`/clients/${companyForm.id}`:"/clients",companyForm,companyForm.id?"PUT":"POST");
+      } else {
+        const account=mode==="existing"?{account_id:Number(onboarding.accountId)}:{
+          email:onboarding.email,display_name:onboarding.name,password:onboarding.password,
+        };
+        await jpost("/clients/onboard",{company:{...companyForm,name:companyForm.name.trim()},...account});
+        setEmployees(await getJson("/employees"));
+      }
+      await refreshWorkspace();
+      setCompanyForm({name:"",tax:"",registration:"",address:"",contact:"",minimax_org:""});
+      setOnboarding({mode:"company",accountId:"",email:"",name:"",password:""});
+      setMsg(mode==="company"?"✔ Podjetje shranjeno.":"✔ Podjetje in dostop do portala sta pripravljena.");
+    } catch(e:any){setMsg(e.message);}
+    finally{setSavingCompany(false);}
+  };
+
   const saveEmployee = async () => { try { await jpost(employeeForm.id?`/employees/${employeeForm.id}`:"/employees",employeeForm,employeeForm.id?"PUT":"POST");setEmployees(await getJson("/employees"));await refreshWorkspace();await load();setEmployeeForm({email:"",display_name:"",password:"",role:"zaposleni",active:true,clients:[]});setMsg(employeeForm.role==="stranka" ? "✔ Račun stranke shranjen." : "✔ Zaposleni shranjen."); } catch(e:any){setMsg(e.message);} };
   const changeSharedAccess=async(ids:number[],enabled:boolean)=>{
     if(!ids.length)return;
@@ -585,7 +609,24 @@ export default function App() {
             </div>;
           })}
           {!employees.some(account=>account.role==="stranka")&&<p className="text-sm text-slate-500">Ni registriranih strank.</p>}
-        </div>}{admin&&<div className={`${card} p-5 space-y-3`}><h2 className="font-semibold">{companyForm.id?"Uredi stranko":"Nova stranka"}</h2><div className="grid sm:grid-cols-2 gap-3">{[["name","Naziv"],["tax","Davčna številka"],["registration","Matična številka"],["address","Naslov"],["contact","Kontakt"],["minimax_org","ID organizacije Minimax"]].map(([k,l])=><label key={k} className="text-sm">{l}<input className={inp} value={companyForm[k]||""} onChange={e=>setCompanyForm({...companyForm,[k]:e.target.value})}/></label>)}</div><button className={btnP} onClick={saveCompany}>Shrani stranko</button></div>}<div className="grid sm:grid-cols-2 gap-3">{clients.map(c=><div key={c.id} className={`${card} p-4 space-y-2`}><h2 className="font-bold">{c.name}</h2><p className="text-sm text-slate-500">Davčna: {c.tax} · Minimax: {c.minimax_org||"ni nastavljen"}</p><p className="text-sm">{c.address} {c.contact}</p><button className={btnS} onClick={()=>{setClientId(String(c.id));setTab("racuni");}}>Računi stranke</button>{admin&&<button className={btnS} onClick={()=>setCompanyForm({...c})}>Uredi</button>}</div>)}</div></section>}
+        </div>}{admin&&<div className={`${card} p-5 space-y-3`}><h2 className="font-semibold">{companyForm.id?"Uredi stranko":"Nova stranka"}</h2><div className="grid sm:grid-cols-2 gap-3">{[["name","Naziv"],["tax","Davčna številka"],["registration","Matična številka"],["address","Naslov"],["contact","Kontakt"],["minimax_org","ID organizacije Minimax"]].map(([k,l])=><label key={k} className="text-sm">{l}<input className={inp} value={companyForm[k]||""} onChange={e=>setCompanyForm({...companyForm,[k]:e.target.value})}/></label>)}</div>{!companyForm.id&&<fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-sm font-semibold">Dostop do portala</legend>
+            <label className="block text-sm">Uporabniški račun<select className={inp} value={onboarding.mode} onChange={e=>setOnboarding({mode:e.target.value,accountId:"",email:"",name:"",password:""})}>
+              <option value="company">Samo dodaj podjetje</option><option value="existing">Poveži registrirano stranko</option><option value="new">Ustvari račun za stranko</option>
+            </select></label>
+            {onboarding.mode==="existing"&&<label className="block text-sm">Račun brez dodeljenega podjetja
+              <select className={inp} value={onboarding.accountId} onChange={e=>setOnboarding({...onboarding,accountId:e.target.value})}>
+                <option value="">Izberi račun</option>
+                {employees.filter(a=>a.role==="stranka"&&a.active&&!a.clients.length).map(a=><option key={a.id} value={a.id}>{a.requested_company? a.requested_company+" · ":""}{a.email}</option>)}
+              </select>
+            </label>}
+            {onboarding.mode==="new"&&<div className="grid gap-3 sm:grid-cols-3">
+              <label className="text-sm">Ime in priimek<input className={inp} autoComplete="off" maxLength={120} value={onboarding.name} onChange={e=>setOnboarding({...onboarding,name:e.target.value})}/></label>
+              <label className="text-sm">E-pošta<input className={inp} type="email" autoComplete="off" value={onboarding.email} onChange={e=>setOnboarding({...onboarding,email:e.target.value})}/></label>
+              <label className="text-sm">Geslo (vsaj 10 znakov)<input className={inp} type="password" autoComplete="new-password" maxLength={256} value={onboarding.password} onChange={e=>setOnboarding({...onboarding,password:e.target.value})}/></label>
+            </div>}
+          </fieldset>}
+          <button className={btnP} disabled={savingCompany} onClick={saveCompany}>{savingCompany?"Shranjujem …":!companyForm.id&&onboarding.mode!=="company"?"Shrani podjetje in dostop":"Shrani stranko"}</button></div>}<div className="grid sm:grid-cols-2 gap-3">{clients.map(c=><div key={c.id} className={`${card} p-4 space-y-2`}><h2 className="font-bold">{c.name}</h2><p className="text-sm text-slate-500">Davčna: {c.tax} · Minimax: {c.minimax_org||"ni nastavljen"}</p><p className="text-sm">{c.address} {c.contact}</p><button className={btnS} onClick={()=>{setClientId(String(c.id));setTab("racuni");}}>Računi stranke</button>{admin&&<button className={btnS} onClick={()=>setCompanyForm({...c})}>Uredi</button>}</div>)}</div></section>}
         {tab === "employees" && admin && <section className="space-y-4"><div><h1 className="text-2xl font-bold">Uporabniki</h1><p className="text-sm text-slate-500">Vsi registrirani uporabniki, njihove pravice in nedavna aktivnost. Seznam se osveži vsakih 30 sekund.</p></div><div className={`${card} p-4 space-y-2`}><h2 className="font-bold">Skupno delovno okolje</h2><p className="text-sm text-slate-500">Skupni dostop omogoči samo zaposlenim, ki smejo videti vse račune in stranke. Vloge za urejanje in potrjevanje ostanejo enake.</p><button className={btnP} onClick={()=>changeSharedAccess(employees.filter(e=>e.active&&e.role!=="admin"&&e.role!=="stranka"&&!e.shared_access).map(e=>e.id),true)} disabled={!employees.some(e=>e.active&&e.role!=="admin"&&e.role!=="stranka"&&!e.shared_access)}>Omogoči skupni dostop vsem aktivnim sodelavcem</button></div><div className="grid grid-cols-2 md:grid-cols-4 gap-3">{[["Vsi uporabniki",employees.length],["Omogočeni",employees.filter(e=>e.active).length],["Nedavno aktivni",employees.filter(e=>e.recently_active).length],["Deaktivirani",employees.filter(e=>!e.active).length]].map(([label,n])=><div key={String(label)} className={`${card} p-4`}><p className="text-sm text-slate-500">{label}</p><p className="text-2xl font-bold">{n}</p></div>)}</div><div className={`${card} p-4 grid sm:grid-cols-2 gap-3`}><input className={inp} placeholder="Išči po imenu ali e-naslovu" value={userSearch} onChange={e=>setUserSearch(e.target.value)}/><select className={inp} value={userStatus} onChange={e=>setUserStatus(e.target.value)}><option value="">Vsi uporabniki</option><option value="recent">Nedavno aktivni</option><option value="enabled">Omogočeni</option><option value="disabled">Deaktivirani</option></select><p className="text-xs text-slate-500 sm:col-span-2">Nedavno aktiven pomeni zaznano aktivnost v zadnjih 2 minutah, ne nujno trenutno prijavljen. Stare prijave niso bile zabeležene.</p></div><div id="account-editor" className={`${card} scroll-mt-4 p-5 space-y-3`}><h2 className="font-bold">{employeeForm.role==="stranka" ? (employeeForm.id ? "Uredi dostop stranke" : "Nov račun za stranko") : (employeeForm.id ? "Uredi zaposlenega" : "Nov uporabnik")}</h2><input className={inp} placeholder="Ime in priimek" maxLength={120} value={employeeForm.display_name||""} onChange={e=>setEmployeeForm({...employeeForm,display_name:e.target.value})}/><input className={inp} placeholder="E-naslov" value={employeeForm.email} onChange={e=>setEmployeeForm({...employeeForm,email:e.target.value})}/><input className={inp} type="password" placeholder="Geslo (pri urejanju pusti prazno za nespremenjeno)" value={employeeForm.password} onChange={e=>setEmployeeForm({...employeeForm,password:e.target.value})}/><select className={inp} aria-label="Vloga uporabnika" value={employeeForm.role} disabled={!!employeeForm.id && employeeForm.role==="stranka"} onChange={e=>setEmployeeForm({...employeeForm,role:e.target.value,...(e.target.value==="stranka"?{clients:[],shared_access:false}:{})})}>{["admin","racunovodja","pregledovalec","zaposleni","stranka"].map(r=><option key={r}>{r}</option>)}</select><label className="flex gap-2"><input type="checkbox" checked={employeeForm.active} onChange={e=>setEmployeeForm({...employeeForm,active:e.target.checked})}/>Aktiven</label>{employeeForm.role==="stranka" ? <>
               {employeeForm.requested_company&&<p className="text-sm">Naziv ob registraciji: <strong>{employeeForm.requested_company}</strong></p>}
               <label className="block text-sm font-semibold">Podjetje stranke

@@ -1182,7 +1182,7 @@ def clients(u=Depends(me),s=Depends(db)):
     return [company_out(c) for c in q.order_by(ClientCompany.name)]
 
 
-def save_company(b,s,u,c=None):
+def save_company(b,s,u,c=None,*,commit=True):
     require(u); values=b.model_dump(); values["tax"]=tax_number(b.tax)
     if b.minimax_org and s.query(ClientCompany).filter(ClientCompany.minimax_org==b.minimax_org,ClientCompany.id!=(c.id if c else -1)).first(): raise HTTPException(409,"Minimax organizacija je že dodeljena drugi stranki.")
     if not values["tax"] or (b.minimax_org and not re.fullmatch(r"[0-9]+",b.minimax_org)): raise HTTPException(400,"Neveljavna davčna številka ali ID Minimax.")
@@ -1191,7 +1191,9 @@ def save_company(b,s,u,c=None):
         if (c.tax!=values["tax"] or (c.minimax_org and c.minimax_org!=values["minimax_org"])) and s.query(Invoice).filter_by(client_id=c.id).first(): raise HTTPException(409,"Stranka že ima račune. Sprememba davčne ali Minimax ID zahteva nadzorovano migracijo.")
         for k,v in values.items(): setattr(c,k,v)
     else: c=ClientCompany(**values); s.add(c)
-    s.flush(); audit(s,u,"stranka_shranjena",details={"client_id":c.id}); s.commit(); return company_out(c)
+    s.flush(); audit(s,u,"stranka_shranjena",details={"client_id":c.id})
+    if commit: s.commit()
+    return company_out(c)
 
 
 @app.post("/api/clients")
@@ -1220,7 +1222,7 @@ def employees(u=Depends(me),s=Depends(db)):
     return [{"id":x.id,"email":x.email,"display_name":x.display_name,"requested_company":x.requested_company,"role":x.role,"active":x.active,"shared_access":shared(x),"last_login":x.last_login.isoformat()+"Z" if x.last_login else None,"last_seen":x.last_seen.isoformat()+"Z" if x.last_seen else None,"recently_active":bool(x.active and x.last_seen and datetime.utcnow()-x.last_seen < timedelta(minutes=2)),"clients":allowed_ids(s,x)} for x in s.query(User).order_by(User.email)]
 
 
-def save_employee(b,s,u,target=None):
+def save_employee(b,s,u,target=None,*,commit=True):
     require(u)
     e=b.email.strip().lower()
     if b.role not in ("admin","racunovodja","pregledovalec","zaposleni","stranka") or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",e): raise HTTPException(400,"Neveljaven e-naslov ali vloga.")
@@ -1247,7 +1249,47 @@ def save_employee(b,s,u,target=None):
         if old_name!=target.display_name: audit(s,u,"ime_zaposlenega_spremenjeno",details={"user_id":target.id,"prej":old_name,"potem":target.display_name})
     s.query(Assignment).filter_by(user_id=target.id).delete()
     for cid in set(b.clients): s.add(Assignment(user_id=target.id,client_id=cid))
-    audit(s,u,"zaposleni_shranjen",details={"user_id":target.id}); s.commit(); return {"ok":True}
+    audit(s,u,"zaposleni_shranjen",details={"user_id":target.id})
+    if commit: s.commit()
+    return {"ok":True}
+
+
+class ClientOnboarding(BaseModel):
+    company: CompanyIn
+    account_id: int | None = None
+    email: str = Field(default="",max_length=254)
+    display_name: str = Field(default="",max_length=120)
+    password: str = Field(default="",max_length=256)
+
+
+@app.post("/api/clients/onboard",status_code=201)
+def onboard_client(b:ClientOnboarding,u=Depends(me),s=Depends(db)):
+    require(u)
+    write_lock(s)
+    if engine.dialect.name == "sqlite":
+        s.execute(text("UPDATE users SET id = id WHERE 0"))
+    if b.account_id is not None and (b.email or b.password or b.display_name):
+        raise HTTPException(400,"Izberi obstoječ račun ali vnesi podatke za novega.")
+    target = None
+    if b.account_id is not None:
+        target = s.get(User,b.account_id)
+        if not target or target.role!="stranka" or not target.active or allowed_ids(s,target):
+            raise HTTPException(409,"Račun ni več na voljo za novo dodelitev.")
+    elif not b.email.strip() or len(b.password)<10:
+        raise HTTPException(400,"Za nov račun vnesi e-pošto in geslo z vsaj 10 znaki.")
+    try:
+        company = save_company(b.company,s,u,commit=False)
+        employee = EmployeeIn(
+            email=target.email if target else b.email,
+            display_name=None if target else b.display_name,
+            password=b.password,role="stranka",clients=[company["id"]],
+        )
+        save_employee(employee,s,u,target,commit=False)
+        s.commit()
+    except IntegrityError:
+        s.rollback()
+        raise HTTPException(409,"Podjetje ali uporabniški račun že obstaja.") from None
+    return company
 
 
 class SharedAccessIn(BaseModel):

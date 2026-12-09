@@ -1111,6 +1111,7 @@ def export_batch(b: BatchExport, u=Depends(me), s=Depends(db)):
     accessible = set(row[0] for row in query.with_entities(Invoice.id))
     if accessible != set(ids):
         raise HTTPException(404, "Eden od izbranih dokumentov ni več dostopen.")
+    failures = []
     archive = TemporaryFile(mode="w+b")
     try:
         # Keep a single source document in memory and write the ZIP to local temporary storage.
@@ -1126,10 +1127,15 @@ def export_batch(b: BatchExport, u=Depends(me), s=Depends(db)):
                     if xml is not None:
                         output.writestr(base + ".xml",xml)
                 except HTTPException as exc:
-                    raise HTTPException(exc.status_code, f"Dokument #{iid}: {exc.detail}") from None
+                    failures.append(f"Dokument #{iid}: {exc.detail}")
+                    continue
                 finally:
                     s.expunge(invoice)
                 del invoice, pdf, xml
+            if len(failures) == len(ids):
+                raise HTTPException(422, "Izvoz izbranih dokumentov ni uspel. " + " ".join(failures[:5]))
+            if failures:
+                output.writestr("opozorila.txt", "\n".join(failures) + "\n")
         size = archive.tell()
         archive.seek(0)
     except OSError:
@@ -1146,6 +1152,7 @@ def export_batch(b: BatchExport, u=Depends(me), s=Depends(db)):
 
     return StreamingResponse(chunks(),media_type="application/zip",headers={
         "Content-Length":str(size),
+        "X-Exported-Documents":str(len(ids)-len(failures)),
         "Content-Disposition":'attachment; filename="izbrani_dokumenti.zip"',
     })
 

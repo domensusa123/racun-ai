@@ -44,6 +44,14 @@ class BatchExportTest(unittest.TestCase):
                 self.assertEqual(batch.namelist(), [f"{ids[0]}_primer.pdf", f"{ids[0]}_primer.xml", f"{ids[1]}_primer.pdf"])
                 self.assertEqual(batch.read(f"{ids[0]}_primer.pdf"), pdf)
                 self.assertEqual(batch.read(f"{ids[0]}_primer.xml"), individual.read("primer.xml"))
+            with main.SessionLocal() as session:
+                session.get(main.Invoice,ids[0]).status = "obdelava"
+                session.commit()
+            partial = api.post("/api/invoices/export-batch", json={"ids": ids}, headers=headers)
+            self.assertEqual(partial.headers["X-Exported-Documents"], "1")
+            with ZipFile(io.BytesIO(partial.content)) as batch:
+                self.assertEqual(batch.namelist(), [f"{ids[1]}_primer.pdf","opozorila.txt"])
+                self.assertIn(f"Dokument #{ids[0]}",batch.read("opozorila.txt").decode())
             denied = api.post("/api/invoices/export-batch", json={"ids": ids}, headers=restricted)
             self.assertEqual(denied.status_code, 404)
         finally:

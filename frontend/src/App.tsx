@@ -512,7 +512,6 @@ export default function App() {
   };
   const downloadSelected = async () => {
     if (downloading || !selectedDocuments.length) return;
-    if(selectedDocuments.some(i=>["ocr_caka","obdelava"].includes(i.status))){setMsg("Izvoz je mogoč po končanem OCR vseh izbranih računov.");return;}
     setDownloading(true);
     setMsg("");
     try {
@@ -525,6 +524,10 @@ export default function App() {
       document.body.append(link);
       link.click();
       link.remove();
+      const exported = Number(response.headers.get("X-Exported-Documents") ?? selectedDocuments.length);
+      if(exported < selectedDocuments.length){
+        setMsg(`Izvoženih je ${exported} od ${selectedDocuments.length} izbranih dokumentov. Razlogi za manjkajoče datoteke so v opozorila.txt v ZIP-u.`);
+      }
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     } catch (error) {
       if (localStorage.getItem("tok") === tok) setMsg(error instanceof Error ? error.message : "Prenos dokumentov ni uspel.");

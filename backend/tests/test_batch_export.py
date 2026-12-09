@@ -18,7 +18,7 @@ class BatchExportTest(unittest.TestCase):
         pdf = b"%PDF-1.4\n"
         with main.SessionLocal() as session:
             admin = main.User(email="batch-export-admin@example.test", role="admin")
-            employee = main.User(email="batch-export-employee@example.test", role="zaposleni")
+            employee = main.User(email="batch-export-employee@example.test", role="pregledovalec")
             session.add_all([admin, employee])
             session.flush()
             ids = []

@@ -37,6 +37,8 @@ class Workflow(unittest.TestCase):
         cls.headers={}
         for name in ['reader','other','accountant']:
             r=cls.c.post('/api/auth/login',json={'email':name+'@example.test','password':'Strong-test-123'});assert r.status_code==200,r.text
+            r=cls.c.post('/api/auth/change-initial-password',json={'challenge':r.json()['challenge'],'password':'Changed-test-123'})
+            assert r.status_code==200,r.text
             cls.headers[name]={'Authorization':'Bearer '+r.json()['token']}
     def test_migration(self):
         from sqlalchemy import create_engine,text,inspect
@@ -107,25 +109,19 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.c.get(path+'/document',headers=other).status_code,404)
         self.assertEqual(self.c.put('/api/employees/shared-access',headers=a,json={'user_ids':[oid,rid]}).status_code,200)
         try:
-            self.c.put('/api/me/name',headers=other,json={'display_name':'Maja'})
-            self.assertEqual(self.c.get(path+'/document',headers=other).status_code,200)
+            self.assertEqual(self.c.get(path+'/document',headers=other).status_code,404)
             snap=self.c.get('/api/workspace?view=audit',headers=other).json()
-            self.assertTrue(snap['profile']['shared_access']);self.assertIn(iid,[i['id'] for i in snap['invoices']]);self.assertIn(self.cid,[c['id'] for c in snap['clients']])
+            self.assertFalse(snap['profile']['shared_access'])
+            self.assertNotIn(iid,[i['id'] for i in snap['invoices']])
+            self.assertIsNone(snap["events"])
+            self.assertTrue(self.c.get('/api/me',headers=reader).json()['shared_access'])
             self.assertEqual(self.c.put(path,headers=reader,json={'data':D,'revision':doc['revision']}).status_code,403)
-            self.assertEqual(self.c.put(path,headers=other,json={'data':{**D,'stevilka_racuna':'MAJA-1'},'revision':doc['revision']}).status_code,200)
-            snap=self.c.get('/api/workspace?view=audit',headers=accountant).json()
+            self.assertEqual(self.c.put(path,headers=accountant,json={'data':{**D,'stevilka_racuna':'MAJA-1'},'revision':doc['revision']}).status_code,200)
+            snap=self.c.get('/api/workspace',headers=a).json()
             changed=next(i for i in snap['invoices'] if i['id']==iid)
-            self.assertEqual(changed['data']['stevilka_racuna'],'MAJA-1');self.assertEqual(changed['user_id'],doc['user_id'])
+            self.assertEqual(changed['data']['stevilka_racuna'],'MAJA-1')
+            self.assertEqual(changed['user_id'],doc['user_id'])
             self.assertEqual(self.c.put(path,headers=accountant,json={'data':D,'revision':doc['revision']}).status_code,409)
-            with patch.object(main,'extract',return_value=D.copy()):
-                new=self.c.post('/api/invoices',headers=other,files={'files':('maja.pdf',b'%PDF-maja','application/pdf')}).json()[0]
-                duplicate=self.c.post('/api/invoices',headers=a,files={'files':('maja.pdf',b'%PDF-maja','application/pdf')}).json()[0]
-            self.assertIn('error',duplicate);self.assertEqual(new['user_name'],'Maja')
-            snap=self.c.get(f'/api/workspace?view=audit&actor_id={oid}',headers=a).json()
-            self.assertTrue(any(i['id']==new['id'] and i['user_id']==oid for i in snap['invoices']))
-            self.assertTrue(any(e['invoice_id']==iid and e['action']=='urejen' for e in snap['events']))
-            self.assertTrue(all(e['user_id']==oid for e in snap['events']))
-            self.assertIn({'id':oid,'name':'Maja'},snap['team']);self.assertNotIn('email',snap['team'][0])
         finally:
             self.c.put('/api/employees/shared-access',headers=a,json={'user_ids':[oid,rid],'enabled':False})
         self.assertEqual(self.c.get(path+'/document',headers=other).status_code,404)
@@ -144,7 +140,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.c.get(path+'/document',headers=self.headers['reader']).status_code,200)
         self.assertEqual(self.c.put(path,headers=self.headers['reader'],json={'data':D,'revision':0,'confirm':True}).status_code,403)
         self.assertEqual(self.c.post(path+'/minimax',headers=self.a,json={}).status_code,400)
-        r=self.c.put(path,headers=self.headers['accountant'],json={'data':D,'revision':0,'confirm':True,'acknowledge':True});self.assertEqual(r.status_code,200,r.text)
+        r=self.c.put(path,headers=self.headers['accountant'],json={'data':D,'revision':0,'confirm':True,'acknowledge':True});self.assertEqual(r.status_code,403,r.text)
+        r=self.c.put(path,headers=self.a,json={'data':D,'revision':0,'confirm':True,'acknowledge':True});self.assertEqual(r.status_code,200,r.text)
         self.assertEqual(self.c.put(path,headers=self.a,json={'data':D,'revision':0}).status_code,409)
         fake=FakeMinimax()
         with patch.object(main,'_minimax_client',return_value=fake):
@@ -159,7 +156,7 @@ class Workflow(unittest.TestCase):
         from io import BytesIO
         r=self.c.get('/api/invoices-xlsx',headers=self.a);self.assertEqual(r.status_code,200)
         self.assertGreater(load_workbook(BytesIO(r.content)).active.max_row,1)
-        r=self.c.get('/api/invoices-xlsx',headers=self.headers['other']);self.assertEqual(load_workbook(BytesIO(r.content)).active.max_row,1+len(self.c.get('/api/invoices',headers=self.headers['other']).json()))
+        r=self.c.get('/api/invoices-xlsx',headers=self.headers['other']);self.assertEqual(r.status_code,403)
     def test_ocr_failure(self):
         with patch.object(main,'extract',side_effect=RuntimeError('test')):
             r=self.c.post('/api/invoices',headers=self.a,files={'files':('failed.pdf',b'%PDF-failed','application/pdf')},data={'client_id':self.cid})
@@ -208,6 +205,7 @@ class Workflow(unittest.TestCase):
         r=self.c.post("/api/employees",headers=self.a,json={"email":"portal@example.test","password":"Strong-test-123","role":"stranka","clients":[self.cid],"shared_access":False})
         self.assertEqual(r.status_code,200,r.text)
         login=self.c.post("/api/auth/login",json={"email":"portal@example.test","password":"Strong-test-123"})
+        login=self.c.post("/api/auth/change-initial-password",json={"challenge":login.json()["challenge"],"password":"Changed-test-123"})
         self.assertEqual(login.status_code,200,login.text)
         h={"Authorization":"Bearer "+login.json()["token"]}
         self.assertEqual(self.c.get("/api/workspace",headers=h).status_code,403)

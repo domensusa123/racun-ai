@@ -1,14 +1,19 @@
 """Regression coverage for mixed document downloads and restricted selections."""
 import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
-import main
 
 
 class BatchExportTest(unittest.TestCase):
+    @unittest.skipUnless(__name__ == "__main__", "Run in an isolated application process")
     def test_combines_pdf_and_invoice_without_disclosing_other_documents(self):
         pdf = b"%PDF-1.4\n"
         with main.SessionLocal() as session:
@@ -46,3 +51,16 @@ class BatchExportTest(unittest.TestCase):
                 session.query(main.Invoice).filter(main.Invoice.id.in_(ids)).delete(synchronize_session=False)
                 session.query(main.User).filter(main.User.id.in_([admin_id, employee_id])).delete(synchronize_session=False)
                 session.commit()
+
+if __name__ == "__main__":
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+    import main
+    unittest.main()
+else:
+    class BatchExportIntegrationTest(unittest.TestCase):
+        def test_against_isolated_application(self):
+            with TemporaryDirectory() as directory:
+                env = {**os.environ,"JWT_SECRET":"test-batch-export-only-not-for-production",
+                       "DATABASE_URL":f"sqlite:///{directory}/test.db"}
+                result = subprocess.run([sys.executable,__file__],env=env,capture_output=True,text=True,timeout=60)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)

@@ -180,7 +180,7 @@ def vpw(p, stored):
     return hmac.compare_digest(hpw(p, bytes.fromhex(salt)).split(":")[1], h)
 
 
-def authenticated_user(authorization: str = Header(""), s=Depends(db)):
+def authenticated_user(request:Request,authorization: str = Header(""), s=Depends(db)):
     try:
         claims = jwt.decode(authorization.removeprefix("Bearer "), SECRET, algorithms=["HS256"], options={"require":["exp","sub"]})
         if claims.get("purpose", "session") != "session": raise ValueError("Invalid token purpose")
@@ -192,6 +192,9 @@ def authenticated_user(authorization: str = Header(""), s=Depends(db)):
         raise HTTPException(401, "Neznan uporabnik.")
     if u.password_change:
         raise HTTPException(403,"Pred uporabo aplikacije zamenjaj začetno geslo.")
+    if (u.role=="admin" and os.getenv("REQUIRE_ADMIN_2FA")=="1" and not u.totp_secret
+        and not request.url.path.startswith("/api/auth/security")):
+        raise HTTPException(428,"Pred nadaljevanjem nastavi dvostopenjsko prijavo.")
     return u
 
 
@@ -1399,8 +1402,8 @@ def save_employee(b,s,u,target=None,*,commit=True):
     for cid in set(b.clients): can_client(s,u,cid)
     if not target: target=User(email=e,pw=hpw(b.password)); s.add(target); s.flush()
     target.email=e; target.role=b.role; target.active=b.active; target.session_version=(target.session_version or 0)+1
-    if target.role=="stranka": target.shared_access=False
-    if b.shared_access is not None:
+    if target.role in ("stranka","racunovodja","zaposleni"): target.shared_access=False
+    if b.shared_access is not None and target.role=="pregledovalec":
         if bool(target.shared_access) != b.shared_access: audit(s,u,"skupni_dostop_spremenjen",details={"user_id":target.id,"omogocen":b.shared_access})
         target.shared_access=b.shared_access
     if b.password:
@@ -1466,7 +1469,7 @@ def update_shared_access(b:SharedAccessIn,u=Depends(me),s=Depends(db)):
     targets=s.query(User).filter(User.id.in_(set(b.user_ids))).all()
     if len(targets)!=len(set(b.user_ids)): raise HTTPException(404,"Uporabnik ne obstaja.")
     for target in targets:
-        if target.role in ("admin","stranka"): continue
+        if target.role!="pregledovalec": continue
         if b.enabled and not target.active: raise HTTPException(400,"Deaktiviranemu uporabniku ne moreš omogočiti skupnega dostopa.")
         if bool(target.shared_access)!=b.enabled:
             target.shared_access=b.enabled

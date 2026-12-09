@@ -52,6 +52,8 @@ if __name__ == "__main__":
     payload={"challenge":tmp["challenge"],"password":newpassword}
     ch=auth(check(api.post("/api/auth/change-initial-password",json=payload)))
     check(api.post("/api/auth/change-initial-password",json=payload),401)
+    os.environ["REQUIRE_ADMIN_2FA"]="1"
+    check(api.get("/api/workspace",headers=ah),428)
     setup=check(api.post("/api/auth/security/setup",headers=ah,json={"password":password}))
     assert setup["qr"].startswith("data:image/svg+xml;base64,")
     code=pyotp.TOTP(setup["seed"]).now()

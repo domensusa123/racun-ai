@@ -465,41 +465,58 @@ export default function App() {
   };
   const downloadSelected = async () => {
     if (downloading || !selectedDocuments.length) return;
-    if(selectedDocuments.some(i=>["ocr_caka","obdelava"].includes(i.status))){setMsg("Izvoz je mogoč po končanem OCR vseh izbranih računov.");return;}
     setDownloading(true);
     setMsg("");
     try {
       const { default: JSZip } = await import("jszip");
       const zip = new JSZip();
+      const failed: string[] = [];
       for (const invoice of selectedDocuments) {
         if (localStorage.getItem("tok") !== tok) return;
-        const response = await api(`/invoices/${invoice.id}/export?include_json=false`);
-        if (response.headers.get("content-type")?.startsWith("application/pdf")) {
-          const stem = invoice.filename.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9._-]/g, "_");
-          zip.file(`dokument_${invoice.id}_${stem}.pdf`, await response.arrayBuffer());
-          continue;
+        try {
+          const response = await api(`/invoices/${invoice.id}/export?include_json=false`);
+          if (response.headers.get("content-type")?.startsWith("application/pdf")) {
+            const stem = invoice.filename.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9._-]/g, "_");
+            zip.file(`dokument_${invoice.id}_${stem}.pdf`, await response.arrayBuffer());
+            continue;
+          }
+          const exported = await JSZip.loadAsync(await response.arrayBuffer());
+          const entries = Object.values(exported.files).filter(entry => !entry.dir);
+          const xml = entries.filter(entry => /\.xml$/i.test(entry.name));
+          const originals = entries.filter(entry => !/\.(xml|json)$/i.test(entry.name));
+          if (xml.length !== 1 || originals.length !== 1) {
+            throw new Error("Manjka PDF ali XML.");
+          }
+          const original = originals[0];
+          const safeName = original.name.split("/").pop()!.replace(/[<>:"|?*\\\x00-\x1f]/g, "_").replace(/[. ]+$/, "");
+          const extension = safeName.match(/\.[^.]+$/)?.[0] || "";
+          const stem = safeName.slice(0, safeName.length - extension.length).replace(/[. ]+$/, "").slice(0, 160) || "racun";
+          const base = `${invoice.vrsta==="bancni_izpisek"?"izpisek":"racun"}_${invoice.id}_${stem}`;
+          const [pdfBytes, xmlBytes] = await Promise.all([original.async("uint8array"), xml[0].async("uint8array")]);
+          zip.file(base + extension, pdfBytes);
+          zip.file(base + ".xml", xmlBytes);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "Izvoz ni uspel.";
+          failed.push(`#${invoice.id} ${invoice.filename} – ${reason}`);
         }
-        const exported = await JSZip.loadAsync(await response.arrayBuffer());
-        const entries = Object.values(exported.files).filter(entry => !entry.dir);
-        const xml = entries.filter(entry => /\.xml$/i.test(entry.name));
-        const originals = entries.filter(entry => !/\.(xml|json)$/i.test(entry.name));
-        if (xml.length !== 1 || originals.length !== 1) {
-          throw new Error(`Račun #${invoice.id}: manjka original ali XML.`);
-        }
-        const original = originals[0];
-        const safeName = original.name.split("/").pop()!.replace(/[<>:"|?*\\\x00-\x1f]/g, "_").replace(/[. ]+$/, "");
-        const extension = safeName.match(/\.[^.]+$/)?.[0] || "";
-        const stem = safeName.slice(0, safeName.length - extension.length).replace(/[. ]+$/, "").slice(0, 160) || "racun";
-        const base = `${invoice.vrsta==="bancni_izpisek"?"izpisek":"racun"}_${invoice.id}_${stem}`;
-        zip.file(base + extension, await original.async("uint8array"));
-        zip.file(base + ".xml", await xml[0].async("uint8array"));
+      }
+      if (localStorage.getItem("tok") !== tok) return;
+      if (failed.length === selectedDocuments.length) {
+        setMsg(`Izvoz ni uspel.\n${failed.join("\n")}`);
+        return;
       }
       const archive = await zip.generateAsync({ type: "blob" });
       if (localStorage.getItem("tok") !== tok) return;
       const link = document.createElement("a");
       link.href = URL.createObjectURL(archive);
       link.download = "izbrani_dokumenti.zip";
+      document.body.appendChild(link);
       link.click();
+      link.remove();
+      if (failed.length) {
+        const exportedCount = selectedDocuments.length - failed.length;
+        setMsg(`V ZIP je vključenih ${exportedCount} od ${selectedDocuments.length} izbranih dokumentov. Izvoz za spodnje dokumente ni uspel.\n${failed.join("\n")}`);
+      }
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     } catch (error) {
       if (localStorage.getItem("tok") === tok) setMsg(error instanceof Error ? error.message : "Prenos dokumentov ni uspel.");

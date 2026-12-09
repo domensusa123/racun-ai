@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import BrandLogo from "./BrandLogo";
 
-type PortalDocument = {id:number; filename:string; kind:string|null; status:string; delivery:string|null};
+type PortalDocument = {id:number; filename:string; created:string; kind:string|null; status:string; delivery:string|null};
 type Snapshot = {company:string; connected:boolean; pending?:boolean; documents:PortalDocument[]};
 const button = "rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50";
 const field = "w-full rounded-lg border border-slate-300 px-3 py-2";
@@ -31,6 +32,9 @@ export default function ClientPortal() {
   const [company,setCompany] = useState("");
   const [register,setRegister] = useState(false);
   const [busy,setBusy] = useState(false);
+  const [month,setMonth] = useState("");
+  const [kind,setKind] = useState("");
+  const [status,setStatus] = useState("");
   const [message,setMessage] = useState("");
   const refresh = async (value:string) => setSnapshot(await request("/portal",value));
 
@@ -63,15 +67,47 @@ export default function ClientPortal() {
     finally { setBusy(false); }
   };
 
+  const uploadFiles = (files:File[], reset?:()=>void) => {
+    if (busy || !files.length) return;
+    if (files.some(file=>file.size>50*1024*1024)) {
+      setMessage("Vsaka datoteka je lahko velika največ 50 MB.");
+      return;
+    }
+    void action(async()=>{
+      const errors:string[]=[];
+      let uploaded=0;
+      try {
+        for(let start=0;start<files.length;start+=10){
+          const data=new FormData();
+          for(const file of files.slice(start,start+10))data.append("files",file);
+          const results=await request("/portal/upload",token,{method:"POST",body:data});
+          for(const result of results){
+            if(result.error)errors.push(`${result.filename} – ${result.error}`);
+            else uploaded++;
+          }
+        }
+        reset?.();
+      } catch(error) {
+        errors.push((error as Error).message);
+      }
+      setMessage([`Oddani dokumenti (${uploaded}).`,...errors].join("\n"));
+      await refresh(token);
+    });
+  };
+  const docStatus = (doc:PortalDocument) => doc.status==="arhiviran" ? doc.status : doc.delivery || doc.status;
+  const rows=(snapshot?.documents||[]).filter(doc=>
+    (!month||doc.created.startsWith(month))&&(!kind||doc.kind===kind)&&(!status||docStatus(doc)===status)
+  );
+
   return <main className="min-h-screen bg-slate-50 p-5 text-slate-900">
     <div className="mx-auto max-w-3xl space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold">Račun AI · Portal za stranke</h1>
+        <div className="flex items-center gap-3"><BrandLogo className="h-12 w-20 rounded bg-white object-contain"/><h1 className="text-xl font-bold">Portal za stranke</h1></div>
         {token ? <button disabled={busy} className="underline" onClick={()=>{
           sessionStorage.removeItem("portalToken"); setToken(""); setSnapshot(null); setCompany(""); setMessage("");
-        }}>Odjava</button> : <a className="underline" href="/">Prijava za zaposlene</a>}
+        }}>Odjava</button> : <a className="underline" href="/">Glavna prijava</a>}
       </header>
-      {message && <p role="status" className="rounded-lg bg-white p-3">{message}</p>}
+      {message && <p role="status" className="whitespace-pre-line rounded-lg bg-white p-3">{message}</p>}
       {!token && <form className="max-w-sm space-y-4 rounded-xl border bg-white p-5" onSubmit={event=>{
         event.preventDefault();
         const form = new FormData(event.currentTarget);
@@ -104,34 +140,41 @@ export default function ClientPortal() {
       {snapshot && !snapshot.pending && <>
         <section className="space-y-4 rounded-xl border bg-white p-5">
           <h2 className="font-bold">{snapshot.company}</h2>
-          <form className="space-y-3" onSubmit={event=>{
-            event.preventDefault();
-            const form = event.currentTarget;
-            const data = new FormData(form);
-            const files = data.getAll("files");
-            if (files.length > 10) {setMessage("Izberi največ 10 datotek naenkrat."); return;}
-            void action(async()=>{
-              const results = await request("/portal/upload",token,{method:"POST",body:data});
-              const errors = results.filter((r:{error?:string})=>r.error);
-              setMessage(errors.length ? errors.map((r:{filename:string;error:string})=>`${r.filename} – ${r.error}`).join("\n") : "Dokumenti so oddani v obdelavo.");
-              form.reset();
-              await refresh(token);
-            });
-          }}>
-            <label className="block">Dokumenti (PDF, JPG, PNG, WEBP)<input className={field} type="file" name="files" accept=".pdf,.jpg,.jpeg,.png,.webp" multiple required/></label>
+          <form className="space-y-3 rounded-lg border-2 border-dashed border-blue-200 p-4"
+            onDragOver={event=>event.preventDefault()}
+            onDrop={event=>{event.preventDefault();uploadFiles(Array.from(event.dataTransfer.files));}}
+            onSubmit={event=>{
+              event.preventDefault();
+              const form=event.currentTarget;
+              uploadFiles(new FormData(form).getAll("files") as File[],()=>form.reset());
+            }}>
+            <label className="block">Izberi ali povleci dokumente (PDF, JPG, PNG, WEBP)
+              <input className={field} type="file" name="files" accept=".pdf,.jpg,.jpeg,.png,.webp" multiple required disabled={busy}/>
+            </label>
             <button className={button} disabled={busy}>Naloži dokumente</button>
           </form>
         </section>
         <section className="space-y-3 rounded-xl border bg-white p-5">
-          <h2 className="font-bold">Oddani dokumenti</h2>
+          <h2 className="font-bold">Dokumenti podjetja</h2>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="text-sm">Mesec nalaganja<input className={field} type="month" value={month} onChange={event=>setMonth(event.target.value)}/></label>
+            <label className="text-sm">Vrsta<select className={field} value={kind} onChange={event=>setKind(event.target.value)}>
+              <option value="">Vse vrste</option>
+              {["racun","bancni_izpisek","dokument","neznano"].map(key=><option key={key} value={key}>{labels[key]}</option>)}
+            </select></label>
+            <label className="text-sm">Status<select className={field} value={status} onChange={event=>setStatus(event.target.value)}>
+              <option value="">Vsi statusi</option>
+              {["ocr_caka","obdelava","pregled","potrjen","ocr_napaka","ok","draft","pending","error","unknown","arhiviran"].map(key=><option key={key} value={key}>{labels[key]}</option>)}
+            </select></label>
+          </div>
           {snapshot.connected
             ? <label className="block">Naziv podjetja za oddajo računa v Minimax<input className={field} value={company} maxLength={200} onChange={event=>setCompany(event.target.value)} placeholder={snapshot.company}/></label>
             : <p className="text-sm text-slate-600">Računovodja mora povezati podjetje z Minimaxom.</p>}
           <ul className="divide-y">
-            {snapshot.documents.map(doc=><li className="flex flex-wrap items-center justify-between gap-3 py-3" key={doc.id}>
+            {rows.map(doc=><li className="flex flex-wrap items-center justify-between gap-3 py-3" key={doc.id}>
               <div><p className="break-all font-medium">{doc.filename}</p><p className="text-sm text-slate-600">{
-                [doc.kind && labels[doc.kind], labels[doc.status === "arhiviran" ? doc.status : doc.delivery || doc.status] || "Naloženo"].filter(Boolean).join(" · ")
-              }</p></div>
+                [doc.kind && labels[doc.kind], labels[docStatus(doc)] || "Naloženo"].filter(Boolean).join(" · ")
+              }</p><time className="text-xs text-slate-500" dateTime={doc.created+"Z"}>{new Date(doc.created+"Z").toLocaleString("sl-SI",{timeZone:"Europe/Ljubljana"})}</time></div>
               {doc.kind && doc.kind !== "neznano" && <button className="underline" disabled={busy} onClick={()=>void action(async()=>{
                 const result = await fetch(`/api/portal/documents/${doc.id}/export`,{headers:{Authorization:`Bearer ${token}`}});
                 if (!result.ok) throw new Error((await result.json()).detail || "Izvoz ni uspel.");
@@ -152,7 +195,7 @@ export default function ClientPortal() {
               })}>Pošlji v Minimax</button>}
             </li>)}
           </ul>
-          {!snapshot.documents.length && <p className="text-sm text-slate-600">Dokumentov še ni.</p>}
+          {!rows.length && <p className="text-sm text-slate-600">{snapshot.documents.length?"Noben dokument ne ustreza filtrom.":"Dokumentov še ni."}</p>}
         </section>
       </>}
     </div>

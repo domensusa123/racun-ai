@@ -1,6 +1,8 @@
+from tempfile import TemporaryFile
 import time, threading, copy, csv
 import hashlib, hmac, io, json, os, re, secrets, zipfile, base64
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation
 from xml.etree import ElementTree as ET
 
@@ -9,7 +11,7 @@ import documents
 import eslog
 import minimax
 from fastapi import Request, Form, Depends, FastAPI, File, Header, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from validation import validate, dec, tax_number, normalize, davcna_ok
@@ -1059,21 +1061,19 @@ def portal_export(iid: int, u=Depends(portal_me), s=Depends(db)):
     return export_document(i, False)
 
 
-def export_document(i, include_json):
+def export_parts(i):
     if i.status in ("ocr_caka", "obdelava", "ocr_napaka"):
         raise HTTPException(409, "Za izvoz mora biti OCR končan.")
     data = i.data or {}
     kind = documents.kind(data)
     if kind == documents.UNKNOWN:
         raise HTTPException(409, "Pred izvozom določi vrsto dokumenta.")
-    base = filename_base(i.filename)
     try:
         pdf = documents.pdf(i.file, i.mime)
     except (OSError, ValueError):
         raise HTTPException(422, "Slike ni bilo mogoče pretvoriti v PDF.") from None
     if kind == documents.OTHER:
-        return Response(pdf, media_type="application/pdf",
-                        headers={"Content-Disposition": f'attachment; filename="{base}.pdf"'})
+        return pdf, None
     if kind == documents.STATEMENT:
         try:
             xml = documents.statement_xml(data.get("izpisek"))
@@ -1081,14 +1081,80 @@ def export_document(i, include_json):
             raise HTTPException(422, str(exc)) from None
     else:
         xml = eslog.build_xml(data)
+    return pdf, xml
+
+
+def export_document(i, include_json):
+    pdf, xml = export_parts(i)
+    base = filename_base(i.filename)
+    if xml is None:
+        return Response(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{base}.pdf"'})
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(base + ".pdf", pdf)
         z.writestr(base + ".xml", xml)
-        if include_json and kind == documents.INVOICE:
-            z.writestr(base + ".json", json.dumps(data, ensure_ascii=False, indent=2))
+        if include_json and documents.kind(i.data or {}) == documents.INVOICE:
+            z.writestr(base + ".json", json.dumps(i.data or {}, ensure_ascii=False, indent=2))
     return Response(buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{base}_minimax.zip"'})
+
+
+class BatchExport(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
+@app.post("/api/invoices/export-batch")
+def export_batch(b: BatchExport, u=Depends(me), s=Depends(db)):
+    ids = list(dict.fromkeys(b.ids))
+    query = visible(s,u).filter(Invoice.id.in_(ids))
+    accessible = set(row[0] for row in query.with_entities(Invoice.id))
+    if accessible != set(ids):
+        raise HTTPException(404, "Eden od izbranih dokumentov ni več dostopen.")
+    failures = []
+    archive = TemporaryFile(mode="w+b")
+    try:
+        # Keep a single source document in memory and write the ZIP to local temporary storage.
+        with zipfile.ZipFile(archive, "w", allowZip64=True) as output:
+            for iid in ids:
+                invoice = query.filter(Invoice.id==iid).first()
+                if invoice is None:
+                    raise HTTPException(404, "Eden od izbranih dokumentov ni več dostopen.")
+                base = f"{iid}_{filename_base(invoice.filename)[:160]}"
+                try:
+                    pdf, xml = export_parts(invoice)
+                    output.writestr(base + ".pdf",pdf)
+                    if xml is not None:
+                        output.writestr(base + ".xml",xml)
+                except HTTPException as exc:
+                    failures.append(f"Dokument #{iid}: {exc.detail}")
+                    continue
+                finally:
+                    s.expunge(invoice)
+                del invoice, pdf, xml
+            if len(failures) == len(ids):
+                raise HTTPException(422, "Izvoz izbranih dokumentov ni uspel. " + " ".join(failures[:5]))
+            if failures:
+                output.writestr("opozorila.txt", "\n".join(failures) + "\n")
+        size = archive.tell()
+        archive.seek(0)
+    except OSError:
+        archive.close()
+        raise HTTPException(503, "ZIP trenutno ni mogoče pripraviti. Poskusi z manjšim izborom.") from None
+    except BaseException:
+        archive.close()
+        raise
+
+    def chunks():
+        with archive:
+            while chunk := archive.read(1024 * 1024):
+                yield chunk
+
+    return StreamingResponse(chunks(),media_type="application/zip",headers={
+        "Content-Length":str(size),
+        "X-Exported-Documents":str(len(ids)-len(failures)),
+        "Content-Disposition":'attachment; filename="izbrani_dokumenti.zip"',
+    })
 
 
 @app.get("/api/me")
@@ -1276,6 +1342,51 @@ def dashboard_rows(rows):
         m=r["created"][:7]; months[m]=months.get(m,0)+1
         c=str(r["client_id"] or "brez"); companies[c]=companies.get(c,0)+1
     return {"total":len(rows),"statuses":counts,"months":months,"clients":companies}
+
+
+@app.get("/api/processing-statistics")
+def processing_statistics(u=Depends(me),s=Depends(db),client_id:int|None=None,user_id:int|None=None):
+    require(u)
+    if client_id is not None:
+        can_client(s,u,client_id)
+    query = visible(s,u)
+    if client_id is not None:
+        query = query.filter(Invoice.client_id==client_id)
+    if user_id is not None:
+        query = query.filter(Invoice.user_id==user_id)
+    history = s.query(Audit.invoice_id.label("iid"),func.min(Audit.created).label("first"),
+                      func.max(Audit.created).label("last")).group_by(Audit.invoice_id)
+    first = history.filter(Audit.action=="ocr_uspel").subquery()
+    activity = history.subquery()
+    rows = query.outerjoin(first,Invoice.id==first.c.iid).outerjoin(activity,Invoice.id==activity.c.iid).with_entities(
+        Invoice.status, Invoice.created, Invoice.data["vrsta_dokumenta"].as_string(),
+        first.c.first, activity.c.last,
+    )
+    local_zone = ZoneInfo("Europe/Ljubljana")
+    today = datetime.now(local_zone).date()
+    boundaries = {"today":today,"week":today-timedelta(days=today.weekday()),
+                  "month":today.replace(day=1),"year":today.replace(month=1,day=1)}
+    result = dict(total=0,processed=0,waiting=0,review=0,confirmed=0,failed=0,archived=0,last_activity=None)
+    result.update(dict.fromkeys(boundaries,0))
+    last_event = None
+    for status, created, kind, processed_at, last_activity in rows:
+        result["total"] += 1
+        event = last_activity or created
+        last_event = max(event,last_event) if last_event else event
+        result["waiting"] += status in ("ocr_caka","obdelava")
+        result["review"] += status == "pregled"
+        result["failed"] += status == "ocr_napaka"
+        result["archived"] += status == "arhiviran"
+        if kind in (None,documents.INVOICE):
+            result["confirmed"] += status == "potrjen"
+            if processed_at:
+                result["processed"] += 1
+                local_date = processed_at.replace(tzinfo=timezone.utc).astimezone(local_zone).date()
+                for key, start in boundaries.items():
+                    result[key] += start <= local_date <= today
+    if last_event:
+        result["last_activity"] = last_event.replace(tzinfo=timezone.utc).isoformat()
+    return result
 
 
 @app.get("/api/workspace")

@@ -165,6 +165,7 @@ export default function App() {
   const [tab, setTab] = useState<"racuni" | "minimax" | "dashboard" | "clients" | "employees" | "audit">("dashboard");
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [downloading, setDownloading] = useState(false);
+  const [bulkKind, setBulkKind] = useState("");
   const [list, setList] = useState<Inv[]>([]);
   const [sel, setSel] = useState<Inv | null>(null);
   const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false); const [over, setOver] = useState(false);
@@ -511,6 +512,31 @@ export default function App() {
       return next;
     });
   };
+  const changeSelectedKind = async () => {
+    if (!canEdit || dirty || busy || downloading || !bulkKind || !selectedDocuments.length) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      const documents = selectedDocuments.map(({id, revision, created}) => ({id, revision, created}));
+      const result = await (await jpost("/invoices/document-kind", {kind: bulkKind, documents})).json() as {changed: number[]; skipped: number[]};
+      if (localStorage.getItem("tok") !== tok) return;
+      if (sel && result.changed.includes(sel.id)) {
+        setSel(null);
+        setPrev(null);
+      }
+      setBulkKind("");
+      const skipped = result.skipped.length
+        ? ` Zaklenjeni ali v obdelavi: ${result.skipped.map(id => "#" + id).join(", ")}.`
+        : "";
+      setMsg(`${skipped ? "" : "✔ "}Vrsta spremenjena pri ${result.changed.length} dokumentih.${skipped}`);
+      await load();
+    } catch (error) {
+      if (localStorage.getItem("tok") === tok) setMsg(error instanceof Error ? error.message : "Sprememba vrste ni uspela.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const deleteSelected = async () => {
     if (!canApprove || busy || downloading || batchActive || !selectedDocuments.length) return;
     if (!window.confirm(`Trajno izbrišem izbrane dokumente (število: ${selectedDocuments.length})? Izvirniki in prebrani podatki bodo odstranjeni iz Račun AI. Izbrisa ni mogoče razveljaviti.`)) return;
@@ -733,6 +759,19 @@ export default function App() {
                   Trajno izbriši izbrane
                 </button>}
               </div>
+              {canEdit && selectedDocuments.length > 0 && (
+                <div className="space-y-2">
+                  <label className={lbl} htmlFor="bulk-document-kind">Vrsta izbranih dokumentov</label>
+                  <select id="bulk-document-kind" className={inp} value={bulkKind} disabled={busy || downloading} onChange={e=>setBulkKind(e.target.value)}>
+                    <option value="">Izberi vrsto</option>
+                    {Object.entries(typeNames).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+                  </select>
+                  <button type="button" className={btnS} disabled={busy || downloading || dirty || !bulkKind} onClick={changeSelectedKind}>
+                    Nastavi vrsto ({selectedDocuments.length})
+                  </button>
+                  {dirty && <p className="text-xs text-slate-500">Najprej shrani ali zavrzi odprte spremembe.</p>}
+                </div>
+              )}
             <ul className="space-y-2">
               {!filtered.length && <li className={`${card} p-6 text-center text-sm text-slate-500`}>Za izbrane filtre ni računov.</li>}
               {filtered.map(i => (

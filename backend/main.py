@@ -782,14 +782,65 @@ def delete(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
     i.status="arhiviran"; i.revision+=1; audit(s,u,"arhiviran",i); s.commit(); return {"ok":True}
 
 
-class DeleteDocument(BaseModel):
+class SelectedDocument(BaseModel):
     id: int
     revision: int
     created: str
 
 
+class BatchDocumentKind(BaseModel):
+    kind: str
+    documents: list[SelectedDocument] = Field(min_length=1)
+
+
+@app.post("/api/invoices/document-kind")
+def change_document_kind(b: BatchDocumentKind, u=Depends(me), s=Depends(db)):
+    require(u, "racunovodja", "zaposleni")
+    if b.kind not in (documents.INVOICE, documents.OTHER, documents.STATEMENT, documents.UNKNOWN):
+        raise HTTPException(400, "Neveljavna vrsta dokumenta.")
+    selected = {doc.id: doc for doc in b.documents}
+    if len(selected) != len(b.documents):
+        raise HTTPException(400, "Vsak dokument izberi samo enkrat.")
+
+    write_lock(s)
+    if s.get_bind().dialect.name == "sqlite":
+        s.execute(text("UPDATE invoices SET revision = revision WHERE 0"))
+    rows = visible(s, u).options(defer(Invoice.file)).filter(Invoice.id.in_(selected)).all()
+    if len(rows) != len(selected):
+        raise HTTPException(404, "Eden od dokumentov ni več dostopen. Osveži seznam.")
+
+    changed = []
+    skipped = []
+    for row in rows:
+        requested = selected[row.id]
+        check_revision(row, requested.revision)
+        if row.created.isoformat() != requested.created:
+            raise HTTPException(409, "Dokument se je spremenil. Osveži seznam.")
+        if documents.kind(row.data or {}) == b.kind:
+            continue
+        try:
+            editable(s, row)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            skipped.append(row.id)
+            continue
+
+        data = {**(row.data or {}), "vrsta_dokumenta": b.kind}
+        result = s.query(Invoice).filter_by(id=row.id, revision=requested.revision).update({
+            Invoice.data: data, Invoice.warnings: document_warnings(data),
+            Invoice.status: "pregled", Invoice.revision: requested.revision + 1,
+        }, synchronize_session=False)
+        if result != 1:
+            raise HTTPException(409, "Dokument se je spremenil. Osveži seznam.")
+        audit(s, u, "urejen", row, {"spremenjena_polja": ["vrsta_dokumenta"]})
+        changed.append(row.id)
+    s.commit()
+    return {"changed": changed, "skipped": skipped}
+
+
 @app.post("/api/invoices/permanent-delete")
-def delete_documents(documents: list[DeleteDocument], u=Depends(me), s=Depends(db)):
+def delete_documents(documents: list[SelectedDocument], u=Depends(me), s=Depends(db)):
     require(u, "racunovodja")
     selected = {doc.id: doc for doc in documents}
     if not selected or len(selected) != len(documents):

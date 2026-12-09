@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import BrandLogo from "./BrandLogo";
+import { inp as field, btnP as button, btnS, card } from "./uiStyles";
 
 type PortalDocument = {id:number; filename:string; created:string; kind:string|null; status:string; delivery:string|null};
 type Snapshot = {company:string; connected:boolean; pending?:boolean; documents:PortalDocument[]};
-const button = "rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50";
-const field = "w-full rounded-lg border border-slate-300 px-3 py-2";
 const labels: Record<string,string> = {
   racun:"Račun", dokument:"Dokument", bancni_izpisek:"Bančni izpisek",
   neznano:"Vrsta potrebuje pregled", ocr_caka:"Čaka na obdelavo",
@@ -99,16 +98,31 @@ export default function ClientPortal() {
     (!month||doc.created.startsWith(month))&&(!kind||doc.kind===kind)&&(!status||docStatus(doc)===status)
   );
 
-  return <main className="min-h-screen bg-slate-50 p-5 text-slate-900">
-    <div className="mx-auto max-w-3xl space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3"><BrandLogo className="h-12 w-20 rounded bg-white object-contain"/><h1 className="text-xl font-bold">Portal za stranke</h1></div>
-        {token ? <button disabled={busy} className="underline" onClick={()=>{
+  return <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 lg:pl-64">
+    <aside className="flex items-center gap-4 bg-[#102c49] p-4 text-white lg:fixed lg:inset-y-0 lg:left-0 lg:w-64 lg:flex-col lg:items-stretch lg:gap-5">
+      <div className="w-24 shrink-0 overflow-hidden rounded-lg bg-white lg:w-full">
+        <BrandLogo className="block h-auto w-full object-contain"/>
+      </div>
+      <div className="px-2">
+        <p className="text-xl font-bold">Račun <span className="text-lime-400">AI</span></p>
+        <p className="text-xs text-slate-300 lg:mt-2">Portal za stranke</p>
+      </div>
+      {snapshot&&!snapshot.pending&&<nav aria-label="Portal za stranke" className="hidden space-y-1 lg:block">
+        <a className="block rounded-lg px-3 py-2 text-sm text-slate-100 hover:bg-white/10" href="#nalaganje">Naloži dokumente</a>
+        <a className="block rounded-lg px-3 py-2 text-sm text-slate-100 hover:bg-white/10" href="#dokumenti">Dokumenti podjetja</a>
+      </nav>}
+    </aside>
+    <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      <div className="mx-auto flex max-w-screen-xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
+        <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{snapshot?.company || "Portal za stranke"}</h1>
+        {token ? <button disabled={busy} className={btnS} onClick={()=>{
           sessionStorage.removeItem("portalToken"); setToken(""); setSnapshot(null); setCompany(""); setMessage("");
-        }}>Odjava</button> : <a className="underline" href="/">Glavna prijava</a>}
-      </header>
-      {message && <p role="status" className="whitespace-pre-line rounded-lg bg-white p-3">{message}</p>}
-      {!token && <form className="max-w-sm space-y-4 rounded-xl border bg-white p-5" onSubmit={event=>{
+        }}>Odjava</button> : <a className={btnS} href="/">Glavna prijava</a>}
+      </div>
+    </header>
+    <main className="mx-auto w-full max-w-screen-xl space-y-5 px-4 py-5 sm:px-6">
+      {message && <p role="status" className={`${card} whitespace-pre-line p-4 text-sm`}>{message}</p>}
+      {!token && <form className={`${card} max-w-md space-y-4 p-5 sm:p-6`} onSubmit={event=>{
         event.preventDefault();
         const form = new FormData(event.currentTarget);
         void action(async()=>{
@@ -128,19 +142,19 @@ export default function ClientPortal() {
         <label className="block">Geslo<input className={field} name="password" type="password" autoComplete={register ? "new-password" : "current-password"} minLength={register ? 10 : undefined} maxLength={256} required/></label>
         <div className="flex flex-wrap items-center gap-3">
           <button className={button} disabled={busy}>{register ? "Ustvari račun za stranko" : "Prijava"}</button>
-          <button className="underline" type="button" disabled={busy} onClick={()=>{setRegister(!register);setMessage("");}}>
+          <button className={btnS} type="button" disabled={busy} onClick={()=>{setRegister(!register);setMessage("");}}>
             {register ? "Nazaj na prijavo" : "Registriraj se kot stranka"}
           </button>
         </div>
       </form>}
-      {snapshot?.pending && <section className="space-y-2 rounded-xl border bg-white p-5">
-        <h2 className="font-bold">{snapshot.company || "Poslovna stranka"}</h2>
+      {snapshot?.pending && <section className={`${card} space-y-2 p-5`}>
+        <h2 className="font-bold">Čaka na dodelitev podjetja</h2>
         <p>Registracija je zaključena. Ko računovodja poveže tvoje podjetje, lahko začneš nalagati dokumente.</p>
       </section>}
       {snapshot && !snapshot.pending && <>
-        <section className="space-y-4 rounded-xl border bg-white p-5">
-          <h2 className="font-bold">{snapshot.company}</h2>
-          <form className="space-y-3 rounded-lg border-2 border-dashed border-blue-200 p-4"
+        <section id="nalaganje" className={`${card} space-y-4 p-5`}>
+          <h2 className="text-lg font-semibold">Naloži dokumente</h2>
+          <form className="space-y-3 rounded-xl border-2 border-dashed border-blue-300 bg-blue-50/40 p-4 dark:border-slate-700 dark:bg-slate-800/60"
             onDragOver={event=>event.preventDefault()}
             onDrop={event=>{event.preventDefault();uploadFiles(Array.from(event.dataTransfer.files));}}
             onSubmit={event=>{
@@ -154,8 +168,8 @@ export default function ClientPortal() {
             <button className={button} disabled={busy}>Naloži dokumente</button>
           </form>
         </section>
-        <section className="space-y-3 rounded-xl border bg-white p-5">
-          <h2 className="font-bold">Dokumenti podjetja</h2>
+        <section id="dokumenti" className={`${card} space-y-4 p-5`}>
+          <h2 className="text-lg font-semibold">Dokumenti podjetja</h2>
           <div className="grid gap-3 sm:grid-cols-3">
             <label className="text-sm">Mesec nalaganja<input className={field} type="month" value={month} onChange={event=>setMonth(event.target.value)}/></label>
             <label className="text-sm">Vrsta<select className={field} value={kind} onChange={event=>setKind(event.target.value)}>
@@ -169,13 +183,13 @@ export default function ClientPortal() {
           </div>
           {snapshot.connected
             ? <label className="block">Naziv podjetja za oddajo računa v Minimax<input className={field} value={company} maxLength={200} onChange={event=>setCompany(event.target.value)} placeholder={snapshot.company}/></label>
-            : <p className="text-sm text-slate-600">Računovodja mora povezati podjetje z Minimaxom.</p>}
-          <ul className="divide-y">
+            : <p className="text-sm text-slate-600 dark:text-slate-400">Računovodja mora povezati podjetje z Minimaxom.</p>}
+          <ul className="divide-y divide-slate-200 dark:divide-slate-800">
             {rows.map(doc=><li className="flex flex-wrap items-center justify-between gap-3 py-3" key={doc.id}>
-              <div><p className="break-all font-medium">{doc.filename}</p><p className="text-sm text-slate-600">{
+              <div><p className="break-all font-medium">{doc.filename}</p><p className="text-sm text-slate-600 dark:text-slate-400">{
                 [doc.kind && labels[doc.kind], labels[docStatus(doc)] || "Naloženo"].filter(Boolean).join(" · ")
               }</p><time className="text-xs text-slate-500" dateTime={doc.created+"Z"}>{new Date(doc.created+"Z").toLocaleString("sl-SI",{timeZone:"Europe/Ljubljana"})}</time></div>
-              {doc.kind && doc.kind !== "neznano" && <button className="underline" disabled={busy} onClick={()=>void action(async()=>{
+              {doc.kind && doc.kind !== "neznano" && <button className={btnS} disabled={busy} onClick={()=>void action(async()=>{
                 const result = await fetch(`/api/portal/documents/${doc.id}/export`,{headers:{Authorization:`Bearer ${token}`}});
                 if (!result.ok) throw new Error((await result.json()).detail || "Izvoz ni uspel.");
                 const blob = await result.blob();
@@ -195,9 +209,9 @@ export default function ClientPortal() {
               })}>Pošlji v Minimax</button>}
             </li>)}
           </ul>
-          {!rows.length && <p className="text-sm text-slate-600">{snapshot.documents.length?"Noben dokument ne ustreza filtrom.":"Dokumentov še ni."}</p>}
+          {!rows.length && <p className="text-sm text-slate-600 dark:text-slate-400">{snapshot.documents.length?"Noben dokument ne ustreza filtrom.":"Dokumentov še ni."}</p>}
         </section>
       </>}
-    </div>
-  </main>;
+    </main>
+  </div>;
 }

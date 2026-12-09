@@ -6,6 +6,10 @@ from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation
 from xml.etree import ElementTree as ET
 
+import pyotp
+import qrcode
+from qrcode.image.svg import SvgPathImage
+import account_security
 import anthropic, jwt
 import documents
 import eslog
@@ -42,6 +46,10 @@ class User(Base):
     active = Column(Boolean, default=True)
     session_version = Column(Integer, default=0)
     shared_access = Column(Boolean, nullable=False, default=False)
+    password_change = Column(Boolean, default=False, nullable=False)
+    totp_secret = Column(Text, nullable=True)
+    totp_counter = Column(Integer, default=-1, nullable=False)
+    recovery_hashes = Column(JSON, nullable=True)
     last_login = Column(DateTime, nullable=True)
     last_seen = Column(DateTime, nullable=True)
 
@@ -119,7 +127,9 @@ class Audit(Base):
 
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
-    additions = {"users": {"requested_company": "VARCHAR(200) DEFAULT '' NOT NULL", "display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
+    additions = {"users": {"password_change": "BOOLEAN DEFAULT FALSE NOT NULL",
+                           "totp_secret": "TEXT", "totp_counter": "INTEGER DEFAULT -1 NOT NULL",
+                           "recovery_hashes": "JSON", "requested_company": "VARCHAR(200) DEFAULT '' NOT NULL", "display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
                  "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "ocr_lease": "TIMESTAMP"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
@@ -172,18 +182,35 @@ def vpw(p, stored):
 
 def authenticated_user(authorization: str = Header(""), s=Depends(db)):
     try:
-        claims = jwt.decode(authorization.removeprefix("Bearer "), SECRET, algorithms=["HS256"])
+        claims = jwt.decode(authorization.removeprefix("Bearer "), SECRET, algorithms=["HS256"], options={"require":["exp","sub"]})
+        if claims.get("purpose", "session") != "session": raise ValueError("Invalid token purpose")
         uid = int(claims["sub"])
     except Exception:
         raise HTTPException(401, "Prijava je potekla.")
     u = s.get(User, uid)
     if not u or not u.active or u.session_version != claims.get("v", 0):
         raise HTTPException(401, "Neznan uporabnik.")
+    if u.password_change:
+        raise HTTPException(403,"Pred uporabo aplikacije zamenjaj začetno geslo.")
     return u
 
 
-def me(u=Depends(authenticated_user)):
+def me(request:Request,u=Depends(authenticated_user)):
     if u.role=="stranka": raise HTTPException(403,"Za stranke je na voljo ločen portal.")
+    if u.role in ("racunovodja","zaposleni"):
+        method, path = request.method, request.url.path
+        allowed = {
+            ("GET","/api/me"),("PUT","/api/me/name"),("POST","/api/me/presence"),
+            ("GET","/api/workspace"),("GET","/api/clients"),
+            ("GET","/api/invoices"),("POST","/api/invoices"),
+        }
+        scan_route = (
+            (method=="PUT" and re.fullmatch(r"/api/invoices/[0-9]+",path))
+            or (method=="GET" and re.fullmatch(r"/api/invoices/[0-9]+/(document|review-hints|client-suggestion|duplicates)",path))
+            or (method=="POST" and re.fullmatch(r"/api/invoices/[0-9]+/(retry|assign)",path))
+        )
+        if (method,path) not in allowed and not scan_route:
+            raise HTTPException(403,"Račun ima dostop do skeniranja dokumentov.")
     return u
 
 
@@ -196,10 +223,16 @@ class Cred(BaseModel):
     email: str
     password: str = Field(max_length=256)
     code: str = ""
+    second_factor: str = Field(default="",max_length=40)
 
 
 def token(u):
-    return {"token": jwt.encode({"sub": str(u.id), "v": u.session_version or 0, "exp": datetime.utcnow() + timedelta(hours=12)}, SECRET), "role": u.role}
+    claims = {"sub":str(u.id),"v":u.session_version or 0}
+    if u.password_change:
+        claims.update(purpose="password_change",exp=datetime.utcnow()+timedelta(minutes=10))
+        return {"password_change":True,"challenge":jwt.encode(claims,SECRET,algorithm="HS256")}
+    claims["exp"]=datetime.utcnow()+timedelta(hours=12)
+    return {"token":jwt.encode(claims,SECRET,algorithm="HS256"),"role":u.role}
 
 
 _attempts = {}
@@ -264,11 +297,139 @@ def register_client(b: ClientRegistration, request: Request, s=Depends(db)):
 def login(c: Cred, request: Request, s=Depends(db)):
     throttle(request)
     u = s.query(User).filter_by(email=c.email.strip().lower()).first()
-    if not u or not u.active or not vpw(c.password, u.pw):
-        raise HTTPException(401, "Napačen e-naslov ali geslo.")
+    if not u:
+        raise HTTPException(401,"Napačen e-naslov ali geslo.")
+    lock_auth_user(s,u)
+    if not u.active or not u.pw or not vpw(c.password,u.pw):
+        raise HTTPException(401,"Napačen e-naslov ali geslo.")
+    if u.totp_secret:
+        if not c.second_factor:
+            return {"second_factor":True}
+        seed = account_security.decrypt(u.totp_secret,SECRET)
+        counter = account_security.counter_for(seed,c.second_factor.strip(),time.time(),u.totp_counter)
+        recovery = account_security.recovery_hash(c.second_factor,SECRET)
+        hashes = u.recovery_hashes or []
+        if counter is not None:
+            u.totp_counter = counter
+        elif recovery in hashes:
+            u.recovery_hashes = [item for item in hashes if item!=recovery]
+        else:
+            raise HTTPException(401,"Neveljavna ali že uporabljena varnostna koda.")
     u.last_login = u.last_seen = datetime.utcnow()
+    result = token(u)
     s.commit()
-    return token(u)
+    return result
+
+
+def lock_auth_user(s,u):
+    if engine.dialect.name == "sqlite":
+        s.execute(text("UPDATE users SET id=id WHERE id=:uid"),{"uid":u.id})
+        s.refresh(u)
+    else:
+        s.refresh(u,with_for_update=True)
+
+
+class PasswordChange(BaseModel):
+    challenge: str = Field(max_length=2048)
+    password: str = Field(min_length=10,max_length=256)
+
+
+@app.post("/api/auth/change-initial-password")
+def change_initial_password(b:PasswordChange,request:Request,s=Depends(db)):
+    throttle(request)
+    try:
+        claims=jwt.decode(b.challenge,SECRET,algorithms=["HS256"],options={"require":["exp","sub"]})
+        if claims.get("purpose")!="password_change": raise ValueError()
+        user=s.get(User,int(claims["sub"]))
+    except (jwt.PyJWTError,ValueError,TypeError):
+        raise HTTPException(401,"Prijava je potekla. Prijavi se ponovno.") from None
+    if not user: raise HTTPException(401,"Prijava je potekla.")
+    lock_auth_user(s,user)
+    if not user.active or not user.password_change or claims.get("v")!=user.session_version:
+        raise HTTPException(401,"Prijava je potekla. Prijavi se ponovno.")
+    if vpw(b.password,user.pw):
+        raise HTTPException(400,"Novo geslo mora biti drugačno od začetnega.")
+    user.pw=hpw(b.password)
+    user.password_change=False
+    user.session_version+=1
+    audit(s,user,"geslo_spremenjeno")
+    result=token(user)
+    s.commit()
+    return result
+
+
+@app.get("/api/auth/security")
+def security_status(u=Depends(authenticated_user)):
+    return {"enabled":bool(u.totp_secret),"recovery_remaining":len(u.recovery_hashes or [])}
+
+
+class SecuritySetup(BaseModel):
+    password: str = Field(max_length=256)
+
+
+@app.post("/api/auth/security/setup")
+def setup_totp(b:SecuritySetup,request:Request,u=Depends(authenticated_user)):
+    throttle(request)
+    if u.totp_secret: raise HTTPException(409,"Dvostopenjska prijava je že vključena.")
+    if not vpw(b.password,u.pw): raise HTTPException(401,"Napačno geslo.")
+    seed=pyotp.random_base32()
+    encrypted=account_security.encrypt(seed,SECRET)
+    setup=jwt.encode({"purpose":"totp_setup","sub":str(u.id),"v":u.session_version,
+                     "seed":encrypted,"exp":datetime.utcnow()+timedelta(minutes=10)},SECRET,algorithm="HS256")
+    uri=pyotp.TOTP(seed).provisioning_uri(name=u.email,issuer_name="Račun AI")
+    svg=qrcode.make(uri,image_factory=SvgPathImage).to_string()
+    return {"setup":setup,"seed":seed,"qr":"data:image/svg+xml;base64,"+base64.b64encode(svg).decode()}
+
+
+class TotpConfirm(BaseModel):
+    setup: str = Field(max_length=2048)
+    code: str = Field(max_length=6)
+
+
+@app.post("/api/auth/security/enable")
+def enable_totp(b:TotpConfirm,request:Request,u=Depends(authenticated_user),s=Depends(db)):
+    throttle(request)
+    lock_auth_user(s,u)
+    try:
+        claims=jwt.decode(b.setup,SECRET,algorithms=["HS256"],options={"require":["exp","sub"]})
+        if claims.get("purpose")!="totp_setup" or claims["sub"]!=str(u.id) or claims.get("v")!=u.session_version:
+            raise ValueError()
+        encrypted=claims["seed"]
+        seed=account_security.decrypt(encrypted,SECRET)
+    except (jwt.PyJWTError,ValueError,KeyError):
+        raise HTTPException(400,"Nastavitev je potekla. Začni znova.") from None
+    if not u.active or u.password_change: raise HTTPException(401,"Prijava je potekla.")
+    if u.totp_secret: raise HTTPException(409,"Dvostopenjska prijava je že vključena.")
+    counter=account_security.counter_for(seed,b.code,time.time(),-1)
+    if counter is None: raise HTTPException(400,"Koda iz avtentikatorja ni pravilna.")
+    codes=account_security.new_recovery_codes()
+    u.totp_secret=encrypted
+    u.totp_counter=counter
+    u.recovery_hashes=[account_security.recovery_hash(code,SECRET) for code in codes]
+    u.session_version+=1
+    audit(s,u,"2fa_vklopljen")
+    result={**token(u),"recovery_codes":codes}
+    s.commit()
+    return result
+
+
+class ResetPassword(BaseModel):
+    password: str = Field(min_length=10,max_length=256)
+
+
+@app.post("/api/employees/{uid}/reset-password")
+def reset_password(uid:int,b:ResetPassword,u=Depends(me),s=Depends(db)):
+    require(u)
+    target=s.get(User,uid)
+    if not target: raise HTTPException(404,"Uporabnik ne obstaja.")
+    if target.id==u.id: raise HTTPException(400,"Lastnega gesla tu ne ponastavljaj.")
+    lock_auth_user(s,target)
+    target.pw=hpw(b.password)
+    target.password_change=True
+    target.session_version+=1
+    audit(s,u,"geslo_ponastavljeno",details={"user_id":uid})
+    s.commit()
+    return {"ok":True}
 
 
 @app.post("/api/me/presence")
@@ -359,7 +520,7 @@ def allowed_ids(s, u):
 
 
 def shared(u):
-    return u.role != "stranka" and (u.role == "admin" or bool(u.shared_access))
+    return u.role not in ("stranka","racunovodja","zaposleni") and (u.role == "admin" or bool(u.shared_access))
 
 
 def visible(s,u):
@@ -748,7 +909,7 @@ def update(iid: int, b: Upd, u=Depends(me), s=Depends(db)):
     require(u,"racunovodja","zaposleni")
     write_lock(s); i=own(s,u,iid); editable(s,i)
     if b.revision is None or b.revision != i.revision: raise HTTPException(409,"Račun se je spremenil. Osveži seznam.")
-    if b.confirm: require(u,"racunovodja")
+    if b.confirm: require(u)
     kind = b.data.get("vrsta_dokumenta", documents.kind(i.data or {}))
     if kind not in (documents.INVOICE, documents.OTHER, documents.STATEMENT, documents.UNKNOWN):
         raise HTTPException(400, "Neveljavna vrsta dokumenta.")
@@ -764,7 +925,7 @@ def update(iid: int, b: Upd, u=Depends(me), s=Depends(db)):
     w = document_warnings(d)
     account=d.get("interni_konto") or ""
     if not isinstance(account,str) or (account and not re.fullmatch(r"[0-9]{2,12}",account)): raise HTTPException(400,"Interni konto mora imeti 2–12 številk.")
-    if account!=((i.data or {}).get("interni_konto") or ""): require(u,"racunovodja")
+    if account!=((i.data or {}).get("interni_konto") or ""): require(u)
     if b.confirm and (not d.get("stevilka_racuna") or not d.get("datum_racuna") or dec(d.get("skupaj_bruto")) is None or any(w.startswith("Neveljaven datum") for w in w)): raise HTTPException(400,"Dopolni številko, datum izdaje in bruto znesek.")
     if b.confirm and w and not b.acknowledge: raise HTTPException(400,"Najprej potrdi pregled opozoril.")
     changed=[k for k in set(i.data or {})|set(d) if (i.data or {}).get(k)!=d.get(k)]
@@ -782,65 +943,14 @@ def delete(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
     i.status="arhiviran"; i.revision+=1; audit(s,u,"arhiviran",i); s.commit(); return {"ok":True}
 
 
-class SelectedDocument(BaseModel):
+class DeleteDocument(BaseModel):
     id: int
     revision: int
     created: str
 
 
-class BatchDocumentKind(BaseModel):
-    kind: str
-    documents: list[SelectedDocument] = Field(min_length=1)
-
-
-@app.post("/api/invoices/document-kind")
-def change_document_kind(b: BatchDocumentKind, u=Depends(me), s=Depends(db)):
-    require(u, "racunovodja", "zaposleni")
-    if b.kind not in (documents.INVOICE, documents.OTHER, documents.STATEMENT, documents.UNKNOWN):
-        raise HTTPException(400, "Neveljavna vrsta dokumenta.")
-    selected = {doc.id: doc for doc in b.documents}
-    if len(selected) != len(b.documents):
-        raise HTTPException(400, "Vsak dokument izberi samo enkrat.")
-
-    write_lock(s)
-    if s.get_bind().dialect.name == "sqlite":
-        s.execute(text("UPDATE invoices SET revision = revision WHERE 0"))
-    rows = visible(s, u).options(defer(Invoice.file)).filter(Invoice.id.in_(selected)).all()
-    if len(rows) != len(selected):
-        raise HTTPException(404, "Eden od dokumentov ni več dostopen. Osveži seznam.")
-
-    changed = []
-    skipped = []
-    for row in rows:
-        requested = selected[row.id]
-        check_revision(row, requested.revision)
-        if row.created.isoformat() != requested.created:
-            raise HTTPException(409, "Dokument se je spremenil. Osveži seznam.")
-        if documents.kind(row.data or {}) == b.kind:
-            continue
-        try:
-            editable(s, row)
-        except HTTPException as exc:
-            if exc.status_code != 409:
-                raise
-            skipped.append(row.id)
-            continue
-
-        data = {**(row.data or {}), "vrsta_dokumenta": b.kind}
-        result = s.query(Invoice).filter_by(id=row.id, revision=requested.revision).update({
-            Invoice.data: data, Invoice.warnings: document_warnings(data),
-            Invoice.status: "pregled", Invoice.revision: requested.revision + 1,
-        }, synchronize_session=False)
-        if result != 1:
-            raise HTTPException(409, "Dokument se je spremenil. Osveži seznam.")
-        audit(s, u, "urejen", row, {"spremenjena_polja": ["vrsta_dokumenta"]})
-        changed.append(row.id)
-    s.commit()
-    return {"changed": changed, "skipped": skipped}
-
-
 @app.post("/api/invoices/permanent-delete")
-def delete_documents(documents: list[SelectedDocument], u=Depends(me), s=Depends(db)):
+def delete_documents(documents: list[DeleteDocument], u=Depends(me), s=Depends(db)):
     require(u, "racunovodja")
     selected = {doc.id: doc for doc in documents}
     if not selected or len(selected) != len(documents):
@@ -1293,7 +1403,9 @@ def save_employee(b,s,u,target=None,*,commit=True):
     if b.shared_access is not None:
         if bool(target.shared_access) != b.shared_access: audit(s,u,"skupni_dostop_spremenjen",details={"user_id":target.id,"omogocen":b.shared_access})
         target.shared_access=b.shared_access
-    if b.password: target.pw=hpw(b.password)
+    if b.password:
+        target.pw=hpw(b.password)
+        target.password_change=True
     if b.display_name is not None:
         old_name=target.display_name
         target.display_name=clean_display_name(b.display_name)
@@ -1487,8 +1599,8 @@ def workspace(response:Response, view:str="dashboard", actor_id:int|None=None, u
     # One authorised snapshot for the browser; never fetch original PDF bytes or call Minimax here.
     response.headers["Cache-Control"]="no-store"
     rows=list_(u,s)
-    result={"profile":profile(u),"clients":clients(u,s),"invoices":rows,"overview":dashboard_rows(rows),"events":audit_list(u,s,actor_id) if view=="audit" else None}
-    if view=="minimax" and u.role in ("admin","racunovodja"):
+    result={"profile":profile(u),"clients":clients(u,s),"invoices":rows,"overview":dashboard_rows(rows),"events":audit_list(u,s,actor_id) if view=="audit" and u.role not in ("racunovodja","zaposleni") else None}
+    if view=="minimax" and u.role=="admin":
         result["minimax"]={"stats":minimax_stats_rows(rows),"hist":mm_history(u,s)}
     if shared(u):
         result["team"]=[{"id":x.id,"name":x.display_name or f"Uporabnik #{x.id}"} for x in s.query(User).order_by(User.display_name,User.id)]

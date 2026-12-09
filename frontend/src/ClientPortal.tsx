@@ -1,3 +1,4 @@
+import AccountSecurity from "./AccountSecurity";
 import { useEffect, useState } from "react";
 import BrandLogo from "./BrandLogo";
 import { inp as field, btnP as button, btnS, card } from "./uiStyles";
@@ -29,7 +30,7 @@ export default function ClientPortal() {
   const [token,setToken] = useState(()=>sessionStorage.getItem("portalToken") || "");
   const [snapshot,setSnapshot] = useState<Snapshot|null>(null);
   const [company,setCompany] = useState("");
-  const [register,setRegister] = useState(false);
+  const [security,setSecurity] = useState(false);
   const [busy,setBusy] = useState(false);
   const [month,setMonth] = useState("");
   const [kind,setKind] = useState("");
@@ -115,38 +116,19 @@ export default function ClientPortal() {
     <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div className="mx-auto flex max-w-screen-xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
         <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{snapshot?.company || "Portal za stranke"}</h1>
-        {token ? <button disabled={busy} className={btnS} onClick={()=>{
-          sessionStorage.removeItem("portalToken"); setToken(""); setSnapshot(null); setCompany(""); setMessage("");
-        }}>Odjava</button> : <a className={btnS} href="/">Glavna prijava</a>}
+        {token ? <div className="flex gap-2"><button className={btnS} onClick={()=>setSecurity(true)}>Varnost računa</button><button disabled={busy} className={btnS} onClick={()=>{
+          sessionStorage.removeItem("portalToken"); setToken(""); setSnapshot(null); setCompany(""); setMessage(""); setSecurity(false);
+        }}>Odjava</button></div> : null}
       </div>
     </header>
     <main className="mx-auto w-full max-w-screen-xl space-y-5 px-4 py-5 sm:px-6">
       {message && <p role="status" className={`${card} whitespace-pre-line p-4 text-sm`}>{message}</p>}
-      {!token && <form className={`${card} max-w-md space-y-4 p-5 sm:p-6`} onSubmit={event=>{
-        event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        void action(async()=>{
-          const data = await request(register ? "/auth/register-client" : "/auth/login","",{
-            method:"POST",headers:{"Content-Type":"application/json"},
-            body:JSON.stringify(Object.fromEntries(form)),
-          });
-          if (data.role !== "stranka") throw new Error("Uporabi prijavo za zaposlene.");
-          await refresh(data.token);
-          sessionStorage.setItem("portalToken",data.token);
-          setToken(data.token);
-          setRegister(false);
-        });
-      }}>
-        <label className="block">E-pošta<input className={field} name="email" type="email" autoComplete="username" required/></label>
-        {register && <label className="block">Naziv podjetja<input className={field} name="company" maxLength={200} autoComplete="organization" required/></label>}
-        <label className="block">Geslo<input className={field} name="password" type="password" autoComplete={register ? "new-password" : "current-password"} minLength={register ? 10 : undefined} maxLength={256} required/></label>
-        <div className="flex flex-wrap items-center gap-3">
-          <button className={button} disabled={busy}>{register ? "Ustvari račun za stranko" : "Prijava"}</button>
-          <button className={btnS} type="button" disabled={busy} onClick={()=>{setRegister(!register);setMessage("");}}>
-            {register ? "Nazaj na prijavo" : "Registriraj se kot stranka"}
-          </button>
-        </div>
-      </form>}
+      {!token&&<section className={`${card} p-5`}>
+        <a className={button} href="/">Prijava v Račun AI</a>
+      </section>}
+      {security&&token&&<AccountSecurity token={token}
+        onToken={next=>{sessionStorage.setItem("portalToken",next);setToken(next);}}
+        onClose={()=>setSecurity(false)}/>}
       {snapshot?.pending && <section className={`${card} space-y-2 p-5`}>
         <h2 className="font-bold">Čaka na dodelitev podjetja</h2>
         <p>Registracija je zaključena. Ko računovodja poveže tvoje podjetje, lahko začneš nalagati dokumente.</p>

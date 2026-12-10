@@ -163,6 +163,9 @@ export default function App() {
   const [tab, setTab] = useState<"racuni" | "minimax" | "dashboard" | "clients" | "employees" | "audit">("dashboard");
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [downloading, setDownloading] = useState(false);
+  const [exportResult, setExportResult] = useState<{id: number | null; href?: string; filename?: string; message?: string; error?: boolean} | null>(null);
+  const exportUrl = exportResult?.href;
+  useEffect(() => () => { if (exportUrl) URL.revokeObjectURL(exportUrl); }, [exportUrl]);
   const [bulkKind, setBulkKind] = useState("");
   const [list, setList] = useState<Inv[]>([]);
   const [sel, setSel] = useState<Inv | null>(null);
@@ -218,7 +221,7 @@ export default function App() {
   useEffect(()=>{if(scanner)setTab("racuni");},[scanner]);
 
 
-  const logout = () => { setSecurity(false);setPw("");setOtp("");setOtpNeeded(false);setChallenge("");setNewPassword(""); batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setChecked(new Set()); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setKindFilter(""); setSuggestion(null); setTab("dashboard"); };
+  const logout = () => { setExportResult(null); setSecurity(false);setPw("");setOtp("");setOtpNeeded(false);setChallenge("");setNewPassword(""); batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setChecked(new Set()); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setKindFilter(""); setSuggestion(null); setTab("dashboard"); };
   const api = async (path: string, opt: RequestInit = {}) => {
     const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), ...(tok ? { Authorization: "Bearer " + tok } : {}) } });
     if (r.status === 428) setSecurity(true);
@@ -445,13 +448,31 @@ export default function App() {
     setSel(u); setDirty(false); await load(); return u as Inv;
   };
   const pick = (i: Inv) => { if(dirty && !window.confirm("Zavrzi neshranjene spremembe?"))return; setDirty(false);setSel(i); setPrev(null); setChoice({ create: false, id: null }); setMsg(""); };
+  const deliverExport = (id: number | null, file: Blob, filename: string, message?: string) => {
+    if (!file.size) throw new Error("Strežnik je vrnil prazno datoteko. Poskusi ponovno.");
+    const href = URL.createObjectURL(file);
+    setExportResult({id, href, filename, message});
+    // Keep a visible link as well: some browsers block the automatic download after a network request.
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = filename;
+    document.body.append(link);
+    try { link.click(); } finally { link.remove(); }
+  };
   const exportZip = async () => {
-    if (!sel) return;
-    const response = await api(`/invoices/${sel.id}/export?include_json=false`);
-    const b = await response.blob();
-    const a = document.createElement("a"); a.href = URL.createObjectURL(b);
-    a.download = sel.filename.replace(/\.[^.]+$/, "") + (b.type === "application/pdf" ? ".pdf" : "_minimax.zip"); a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    if (!sel || dirty || downloading || busy) return;
+    const {id, filename} = sel;
+    setExportResult(null);
+    setDownloading(true);
+    try {
+      const response = await api(`/invoices/${id}/export?include_json=false`);
+      const file = await response.blob();
+      if (localStorage.getItem("tok") !== tok) return;
+      const name = filename.replace(/\.[^.]+$/, "") + (file.type === "application/pdf" ? ".pdf" : "_minimax.zip");
+      deliverExport(id, file, name);
+    } catch (error) {
+      if (localStorage.getItem("tok") === tok) setExportResult({id, error: true, message: error instanceof Error ? error.message : "Prenos dokumenta ni uspel."});
+    } finally { setDownloading(false); }
   };
   const remove = async () => { if (sel && window.confirm("Arhiviram račun? Original ostane shranjen.")) { await api(`/invoices/${sel.id}?revision=${sel.revision}`, { method: "DELETE" }); setSel(null); setPrev(null); setDirty(false); await load(); } };
   const openPreview = async () => {
@@ -604,27 +625,29 @@ export default function App() {
       setBusy(false);
     }
   };
+  const exportNotice = (id: number | null) => exportResult && exportResult.id === id && !scanner && (
+    <div className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm dark:border-slate-700" role={exportResult.error ? "alert" : "status"}>
+      {exportResult.message && <p className={exportResult.error ? "text-red-700 dark:text-red-400" : "text-slate-600 dark:text-slate-300"}>{exportResult.message}</p>}
+      {exportResult.href && <><p>Datoteka je pripravljena. Če se ni prenesla samodejno, klikni spodaj.</p>
+        <a className={btnS} href={exportResult.href} download={exportResult.filename}>{exportResult.filename?.endsWith(".pdf") ? "Prenesi pripravljeni PDF" : "Prenesi pripravljeni ZIP"}</a></>}
+    </div>
+  );
   const downloadSelected = async () => {
-    if (downloading || !selectedDocuments.length) return;
+    if (downloading || busy || !selectedDocuments.length) return;
+    setExportResult(null);
     setDownloading(true);
     setMsg("");
     try {
       const response = await jpost("/invoices/export-batch", {ids:selectedDocuments.map(document=>document.id)});
       const archive = await response.blob();
       if (localStorage.getItem("tok") !== tok) return;
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(archive);
-      link.download = "izbrani_dokumenti.zip";
-      document.body.append(link);
-      link.click();
-      link.remove();
       const exported = Number(response.headers.get("X-Exported-Documents") ?? selectedDocuments.length);
-      if(exported < selectedDocuments.length){
-        setMsg(`Izvoženih je ${exported} od ${selectedDocuments.length} izbranih dokumentov. Razlogi za manjkajoče datoteke so v opozorila.txt v ZIP-u.`);
-      }
-      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      const message = exported < selectedDocuments.length
+        ? `Izvoženih je ${exported} od ${selectedDocuments.length} izbranih dokumentov. Razlogi za manjkajoče datoteke so v opozorila.txt v ZIP-u.`
+        : undefined;
+      deliverExport(null, archive, "izbrani_dokumenti.zip", message);
     } catch (error) {
-      if (localStorage.getItem("tok") === tok) setMsg(error instanceof Error ? error.message : "Prenos dokumentov ni uspel.");
+      if (localStorage.getItem("tok") === tok) setExportResult({id:null, error:true, message:error instanceof Error ? error.message : "Prenos dokumentov ni uspel."});
     } finally {
       setDownloading(false);
     }
@@ -808,6 +831,7 @@ export default function App() {
                   Trajno izbriši izbrane
                 </button>}
               </div>
+              {exportNotice(null)}
               {canEdit && selectedDocuments.length > 0 && (
                 <div className="space-y-2">
                   <label className={lbl} htmlFor="bulk-document-kind">Vrsta izbranih dokumentov</label>
@@ -893,9 +917,12 @@ export default function App() {
                   {documentKind==="racun" && !locked && canApprove && <button className={btnP} disabled={busy} onClick={openPreview}><Ico n="send" c="w-4 h-4" />Pregled pred prenosom v Minimax</button>}
                   {!locked&&<button className={btnS} disabled={busy} onClick={()=>{if(window.confirm("Ponovni OCR prepiše trenutne podatke. Nadaljujem?"))invoiceAction("retry");}}>Ponovni OCR</button>}
                   {documentKind==="racun"&&!locked&&canApprove&&<button className={btnS} onClick={()=>{if(window.confirm("Potrjujem pregled originala, podatkov in opozoril."))save(true).catch(e=>setMsg(e.message));}}>Potrdi račun</button>}
-                  {!scanner&&<button className={btnS} disabled={dirty} onClick={()=>exportZip().catch(e=>setMsg(e.message))}><Ico n="download" c="w-4 h-4" />{documentKind==="dokument"?"Prenesi PDF":"Izvozi PDF in XML"}</button>}
+                  {!scanner&&<button className={btnS} disabled={dirty || busy || downloading} onClick={exportZip}><Ico n="download" c="w-4 h-4" />{downloading?"Pripravljam prenos …":documentKind==="dokument"?"Prenesi PDF":"Izvozi PDF in XML"}</button>}
                   {canApprove&&sel.status==="arhiviran"?<button className={btnS} onClick={()=>invoiceAction("restore")}>Obnovi</button>:canApprove&&<button className="ml-auto inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10" onClick={()=>remove().catch(e=>setMsg(e.message))}><Ico n="trash" c="w-4 h-4" />Arhiviraj</button>}
                 </div>
+
+                {!dirty && exportNotice(sel.id)}
+                {!scanner && dirty && documentKind==="bancni_izpisek" && <p className="text-sm text-slate-500">Pred izvozom shrani spremembe izpiska.</p>}
 
                 {prev && (
                   <div className="space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-5 dark:border-indigo-500/30 dark:bg-indigo-500/5">

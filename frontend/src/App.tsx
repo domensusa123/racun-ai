@@ -424,6 +424,21 @@ export default function App() {
     return processBatch(items, items.map((_, index) => index));
   };
   const batchActive = batch.some(item => item.state === "waiting" || item.state === "reading");
+  // A background upload is accepted before OCR finishes. Reuse the workspace poll
+  // to follow the saved invoice rather than count the upload as successful OCR.
+  const batchInvoices = batch.length ? new Map(list.map(invoice => [invoice.id, invoice])) : new Map<number, Inv>();
+  const batchResults = batch.map(item => {
+    const current = item.saved ? batchInvoices.get(item.saved.id) : undefined;
+    const saved = current && item.saved && current.revision >= item.saved.revision ? current : item.saved;
+    if (item.state !== "done" || !saved) return { ...item, saved, ocr: item.state };
+    const ocr = saved.status === "ocr_napaka" ? "failed"
+      : saved.status === "obdelava" ? "reading"
+      : saved.status === "ocr_caka" ? "waiting" : "done";
+    return { ...item, saved, ocr, error: ocr === "failed" ? saved.warnings.join(" ") || "Branje ni uspelo." : undefined };
+  });
+  const batchRead = batchResults.filter(item => item.ocr === "done").length;
+  const batchFailed = batchResults.filter(item => item.ocr === "failed").length;
+  const batchPending = batch.length - batchRead - batchFailed;
   const save = async (confirmIt: boolean) => {
     if (!sel) return null;
     const u = await (await jpost(`/invoices/${sel.id}`, { data: sel.data, confirm: confirmIt, revision: sel.revision, acknowledge: confirmIt }, "PUT")).json();
@@ -756,7 +771,7 @@ export default function App() {
             onDrop={e => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}
             className={`${card} border-2 border-dashed p-8 text-center transition ${over ? "border-blue-500 bg-blue-50/60 dark:bg-blue-500/5" : "border-slate-300 dark:border-slate-700"}`}>
             <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300"><Ico n="upload" c="w-7 h-7" /></div>
-            <p className="mt-4 font-semibold">{batchActive ? "Branje računov …" : "Povlecite račune sem ali jih izberite"}</p>
+            <p className="mt-4 font-semibold">{batchPending > 0 ? "Obdelava računov …" : "Povlecite račune sem ali jih izberite"}</p>
             <p className="mt-1 text-sm text-slate-500">Do {MAX_BATCH} datotek naenkrat · PDF, JPG, PNG ali WEBP · do 50 MB na datoteko</p>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
               <label className={btnP}><Ico n="file" c="w-4 h-4" />Izberi datoteke<input hidden type="file" multiple accept="application/pdf,image/*" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
@@ -765,12 +780,17 @@ export default function App() {
             {canEdit&&<MultiPageScan key={tok} disabled={batchActive||!canEdit} onPDF={pdf=>{if(localStorage.getItem("tok")===tok&&!processing.current)upload([pdf]);}}/>}
             <label className="mt-4 inline-flex items-center gap-2 text-sm"><input type="checkbox" checked={backgroundOCR} disabled={batchActive} onChange={e=>setBackgroundOCR(e.target.checked)}/> OCR na strežniku po nalaganju</label>
             {backgroundOCR&&<p className="text-xs text-slate-500 mt-1">Ko so vsi dokumenti sprejeti, lahko zapreš brskalnik. Rezultati se prikažejo v seznamu računov.</p>}
-            {batch.length > 0 && <div className="mt-4 text-sm">
-              <p role="status">{backgroundOCR ? "Sprejetih na strežnik" : "Prebranih"} {batch.filter(item => item.state === "done").length} od {batch.length}
-                {batchActive && " · Med nalaganjem pustite zavihek odprt."}</p>
-              {batch.map((item, index) => item.state === "failed" && <div key={index} className="mt-2">
-                <span>{item.file.name} — {item.error}</span>{" "}
-                <button className={btnS} disabled={batchActive || !canEdit} onClick={() => processBatch(batch, [index])}>Poskusi ponovno</button>
+            {batch.length > 0 && <div className="mx-auto mt-4 max-w-md rounded-xl border border-slate-200 p-3 text-left text-sm dark:border-slate-700">
+              <div role="status">
+                <p className="font-semibold tabular-nums">Prebrano {batchRead} od {batch.length}</p>
+                {batchPending > 0 && <span className="text-slate-500">V čakanju ali obdelavi: {batchPending}</span>}
+                {batchFailed > 0 && <span className="ml-2 text-red-700 dark:text-red-400">Neuspešno: {batchFailed}</span>}
+              </div>
+              <progress aria-label="Prebrani dokumenti v tem paketu" value={batchRead} max={batch.length} className="mt-2 block h-2 w-full accent-blue-600" />
+              {batchActive && <p className="mt-2 text-xs text-slate-500">Med nalaganjem pustite zavihek odprt.</p>}
+              {batchResults.map((item, index) => item.ocr === "failed" && <div key={index} className="mt-2 break-words">
+                <span>{item.file.name} · {item.error}</span>{" "}
+                <button className={btnS} disabled={batchActive || !canEdit} onClick={() => processBatch(batch.map((row, i) => i === index ? {...row, saved: item.saved} : row), [index])}>Poskusi ponovno</button>
               </div>)}
             </div>}
           </section>

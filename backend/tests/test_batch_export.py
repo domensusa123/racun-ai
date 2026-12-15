@@ -44,6 +44,10 @@ class BatchExportTest(unittest.TestCase):
                 self.assertEqual(batch.namelist(), [f"{ids[0]}_primer.pdf", f"{ids[0]}_primer.xml", f"{ids[1]}_primer.pdf"])
                 self.assertEqual(batch.read(f"{ids[0]}_primer.pdf"), pdf)
                 self.assertEqual(batch.read(f"{ids[0]}_primer.xml"), individual.read("primer.xml"))
+                from xml.etree import ElementTree
+                root = ElementTree.fromstring(individual.read("primer.xml"))
+                self.assertEqual(root.tag, "{urn:eslog:2.00}Invoice")
+                self.assertIsNotNone(root.find("{urn:eslog:2.00}M_INVOIC"))
             with main.SessionLocal() as session:
                 session.get(main.Invoice,ids[0]).status = "obdelava"
                 session.commit()

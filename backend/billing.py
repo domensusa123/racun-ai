@@ -105,7 +105,8 @@ def snapshot(s,org):
     data=dict(plan=sub.plan,status=sub.status,until=sub.until,quota=q,used=p.used,
               remaining=max(0,q-p.used) if sub.status!="expired" else 0,
               warning=max([n for n in (80,90,100) if p.used*100>=q*n],default=0),
-              history=s.query(Change).filter_by(org=org).order_by(Change.created.desc()).limit(50).all())
+              history=[dict(action=c.action,created=c.created,cents=c.cents) for c in
+                       s.query(Change).filter_by(org=org).order_by(Change.created.desc()).limit(50)])
     s.commit()
     return data
 

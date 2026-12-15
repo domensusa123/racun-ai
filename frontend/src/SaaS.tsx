@@ -4,7 +4,7 @@ const button="inline-block rounded-xl px-5 py-3 bg-[#102c49] text-white font-sem
 const field="border border-slate-300 rounded-lg w-full px-3 py-3 bg-white text-slate-900"
 const eur=(n:number)=> (n/100).toLocaleString("sl-SI",{style:"currency",currency:"EUR"})
 type Plan={code:string,cents:number|null,days:number|null,quota:number|null}
-type Catalog={plans:Plan[],test:boolean,contact:string}
+type Catalog={signup:boolean,plans:Plan[],test:boolean,contact:string}
 function useCatalog(){
   const [catalog,set]=useState<Catalog>()
   useEffect(()=>{fetch("/api/plans").then(r=>r.json()).then(set).catch(()=>set(undefined))},[])
@@ -57,7 +57,7 @@ export function Landing(){
       <input className={field} name="company" required maxLength={200} aria-label="Podjetje" placeholder="Naziv podjetja"/>
       <input className={field} type="email" name="email" required aria-label="E-naslov" placeholder="Službeni e-naslov"/>
       <input className={field} type="password" name="password" required minLength={10} maxLength={256} aria-label="Geslo" placeholder="Geslo (vsaj 10 znakov)"/>
-      <button className={button}>Začni preizkus</button><p role="alert">{err}</p></form>
+      <button className={button} disabled={!c?.signup}>{c?.signup?"Začni preizkus":"Registracija trenutno ni odprta"}</button><p role="alert">{err}</p></form>
     </section>
     <footer className="py-8 border-t"><b>Pravni osnutki za pregled pred komercialno uporabo</b>{legal.map(([t,d])=><details key={t} className="py-2"><summary className="cursor-pointer">{t}</summary>{d}</details>)}<p className="mt-6">Program je v lasti družbe Računovodski servis Domen © 2026</p></footer>
     </main></div>
@@ -84,6 +84,7 @@ export function Credits({token,admin}:{token:string,admin:boolean}){
       const r=await fetch("/api/subscription/test",{method:"POST",headers,body:JSON.stringify({action,event:crypto.randomUUID()})})
       if(r.ok)await refresh();else fail("Sprememba ni uspela.")
     }}>{action==="cancel"?"Prekliči":action}</button>)}</div>}
+    {admin&&<Settings token={token}/>}
     {admin&&s.history.map((h,i)=><p key={i}>{h.created.slice(0,10)} · {h.action} {h.cents!=null&&" · test "+eur(h.cents)}</p>)}{error}
   </details>
 }
@@ -167,4 +168,21 @@ export function Inbox({token,accounts}:{token:string,accounts?:{id:number,email:
     }}><input className={field} value={text} placeholder="Sporočilo" required maxLength={2000} onChange={e=>write(e.target.value)}/>
     <button className={button}>Pošlji</button></form></>}{error}
   </section>
+}
+
+function Settings({token}:{token:string}){
+  const [prefs,set]=useState<{name:string,require_2fa:boolean}>()
+  const [msg,report]=useState("")
+  const headers={Authorization:"Bearer "+token,"Content-Type":"application/json"}
+  useEffect(()=>{fetch("/api/settings",{headers}).then(async r=>{if(r.ok)set(await r.json())}).catch(()=>report("Nastavitve niso na voljo."))},[token])
+  if(!prefs)return <p>{msg}</p>
+  return <form className="space-y-3 my-4" onSubmit={async e=>{
+    e.preventDefault()
+    const r=await fetch("/api/settings",{method:"PUT",headers,body:JSON.stringify(prefs)})
+    report(r.ok?"Shranjeno.":String((await r.json()).detail))
+  }}>
+    <label>Naziv organizacije<input className={field} required maxLength={200} value={prefs.name} onChange={e=>set({...prefs,name:e.target.value})}/></label>
+    <label className="block"><input type="checkbox" checked={prefs.require_2fa} onChange={e=>set({...prefs,require_2fa:e.target.checked})}/> Obvezna dvostopenjska prijava za administratorje</label>
+    <button className={button}>Shrani nastavitve</button> {msg}
+  </form>
 }

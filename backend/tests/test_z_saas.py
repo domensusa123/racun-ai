@@ -5,6 +5,7 @@ from test_workflow import main, TestClient
 
 class SaaS(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(main.os.environ,TRIAL_SIGNUP="1"))
         main._attempts.clear()
         self.api = TestClient(main.app)
 
@@ -72,6 +73,7 @@ class SaaS(unittest.TestCase):
             self.assertTrue(self.api.post(url,headers=headers,content=raw).json()[key])
         result=self.api.get("/api/subscription",headers=h).json()
         self.assertEqual((result["status"],result["quota"]),("cancelled",42))
+        self.assertIn("created",result["history"][0])
 
     def test_archive(self):
         h=self.trial("archive")
@@ -160,3 +162,12 @@ class SaaS(unittest.TestCase):
         url="/api/platform/accounts/"+str(account)
         self.assertTrue(self.api.put(url,headers=owner,json={"active":False}).is_success)
         self.assertEqual(self.api.get("/api/me",headers=h).status_code,401)
+
+    def test_settings(self):
+        a,b=self.trial("left"),self.trial("right")
+        change=dict(name="New Name",require_2fa=True)
+        self.assertEqual(self.api.put("/api/settings",headers=a,json=change).status_code,400)
+        change["require_2fa"]=False
+        self.assertTrue(self.api.put("/api/settings",headers=a,json=change).is_success)
+        self.assertEqual(self.api.get("/api/settings",headers=a).json(),change)
+        self.assertEqual(self.api.get("/api/settings",headers=b).json()["name"],"right")

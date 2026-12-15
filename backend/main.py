@@ -137,6 +137,12 @@ class Audit(tenancy.Scoped, Base):
     created = Column(DateTime, default=datetime.utcnow)
 
 
+class OrgSettings(tenancy.Scoped, Base):
+    __tablename__="organization_settings"
+    org_id=Column(Integer,ForeignKey("organizations.id"),primary_key=True)
+    require_2fa=Column(Boolean,nullable=False,default=False)
+
+
 class Message(tenancy.Scoped, Base):
     __tablename__="portal_messages"
     id=Column(Integer,primary_key=True)
@@ -174,7 +180,7 @@ def migrate():
         if conn.dialect.name=="postgresql":
             conn.execute(text("ALTER TABLE clients DROP CONSTRAINT IF EXISTS clients_tax_key"))
         tenancy.policies(conn,(Organization,User,ClientCompany,Invoice,Push,ApiLog,DocHash,
-            Assignment,Audit,Message,billing.Subscription,billing.Period,billing.Change,billing.Attempt))
+            Assignment,Audit,Message,OrgSettings,billing.Subscription,billing.Period,billing.Change,billing.Attempt))
     admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
     if admin_email:
         with SessionLocal() as dbs:
@@ -190,6 +196,10 @@ _ai_client = None
 async def private_api_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
+    if not request.url.path.startswith(("/docs","/redoc")):
+        response.headers["Content-Security-Policy"]=("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'self' blob:; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Frame-Options"] = "DENY"
     if request.url.path.startswith("/api/"):
@@ -231,8 +241,8 @@ def authenticated_user(request:Request,authorization: str = Header(""), s=Depend
         raise HTTPException(403,"Integracija ni omogočena.")
     if u.password_change:
         raise HTTPException(403,"Pred uporabo aplikacije zamenjaj začetno geslo.")
-    if (u.role=="admin" and os.getenv("REQUIRE_ADMIN_2FA")=="1" and not u.totp_secret
-        and not request.url.path.startswith("/api/auth/security")):
+    if (u.role=="admin" and not u.totp_secret and not request.url.path.startswith("/api/auth/security")
+        and (os.getenv("REQUIRE_ADMIN_2FA")=="1" or getattr(s.get(OrgSettings,u.org_id),"require_2fa",False))):
         raise HTTPException(428,"Pred nadaljevanjem nastavi dvostopenjsko prijavo.")
     return u
 
@@ -338,7 +348,7 @@ def register_client(b: ClientRegistration, request: Request, s=Depends(db)):
 @app.post("/api/auth/trial",status_code=201)
 def trial(b:ClientRegistration,request:Request,s=Depends(db)):
     throttle(request)
-    if os.getenv("TRIAL_SIGNUP","1")!="1": raise HTTPException(403,"Preizkusi trenutno niso na voljo.")
+    if os.getenv("TRIAL_SIGNUP","0")!="1": raise HTTPException(403,"Preizkusi trenutno niso na voljo.")
     email=b.email.strip().lower()
     if not b.company.strip() or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email):
         raise HTTPException(400,"Preveri naziv in e-naslov.")
@@ -1749,7 +1759,7 @@ def export_xlsx(u=Depends(me),s=Depends(db)):
 
 @app.get("/api/plans")
 def plans(s=Depends(db)):
-    return {"plans":s.query(billing.Plan).order_by(billing.Plan.cents.asc().nullslast()).all(),
+    return {"signup":os.getenv("TRIAL_SIGNUP","0")=="1","plans":s.query(billing.Plan).order_by(billing.Plan.cents.asc().nullslast()).all(),
             "contact":os.getenv("CONTACT_EMAIL",""),"test":os.getenv("TEST_BILLING")=="1"}
 
 
@@ -1801,6 +1811,36 @@ def change_kind(b:BatchKind,u=Depends(me),s=Depends(db)):
         changed.append(i.id)
     s.commit()
     return dict(changed=changed,skipped=skipped)
+
+
+class Preferences(BaseModel):
+    name:str=Field(min_length=1,max_length=200)
+    require_2fa:bool
+
+
+@app.get("/api/settings")
+def settings(u=Depends(me),s=Depends(db)):
+    require(u)
+    prefs=s.get(OrgSettings,u.org_id)
+    return dict(name=s.get(Organization,u.org_id).name,require_2fa=bool(prefs and prefs.require_2fa))
+
+
+@app.put("/api/settings")
+def save_settings(b:Preferences,u=Depends(me),s=Depends(db)):
+    require(u)
+    if not b.name.strip(): raise HTTPException(400,"Vnesite naziv organizacije.")
+    if b.require_2fa and not u.totp_secret:
+        raise HTTPException(400,"Najprej vključite 2FA v varnosti svojega računa.")
+    org=s.query(Organization).filter_by(id=u.org_id).with_for_update().one()
+    org.name=b.name.strip()
+    prefs=s.get(OrgSettings,u.org_id)
+    if not prefs:
+        prefs=OrgSettings(org_id=u.org_id)
+        s.add(prefs)
+    prefs.require_2fa=b.require_2fa
+    audit(s,u,"nastavitve_organizacije",details={"require_2fa":b.require_2fa})
+    s.commit()
+    return {"ok":True}
 
 
 class MessageBody(BaseModel):

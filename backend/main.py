@@ -137,6 +137,16 @@ class Audit(tenancy.Scoped, Base):
     created = Column(DateTime, default=datetime.utcnow)
 
 
+class Message(tenancy.Scoped, Base):
+    __tablename__="portal_messages"
+    id=Column(Integer,primary_key=True)
+    account=Column(Integer,ForeignKey("users.id"),index=True)
+    sender=Column(Integer,ForeignKey("users.id"))
+    client_id=Column(Integer,ForeignKey("clients.id"))
+    body=Column(Text,nullable=False)
+    created=Column(DateTime,default=datetime.utcnow)
+
+
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
     additions = {"users": {"password_change": "BOOLEAN DEFAULT FALSE NOT NULL",
@@ -599,7 +609,7 @@ def require(u,*roles):
 
 
 def audit(s,u,action,i=None,details=None):
-    s.add(Audit(user_id=u.id, invoice_id=i.id if i else None, client_id=i.client_id if i else None, action=action, details=details or {}))
+    s.add(Audit(org_id=u.org_id,user_id=u.id, invoice_id=i.id if i else None, client_id=i.client_id if i else None, action=action, details=details or {}))
 
 
 def kind_of(d, company=None):
@@ -609,7 +619,7 @@ def kind_of(d, company=None):
     return "izdani" if t("dobavitelj") == ownt else "prejeti" if t("kupec") == ownt else "neznan"
 
 
-def suggest_client(s, u, d):
+def suggest_client(s, u, d, companies=None):
     """Only exact, valid tax matches. Do not expose inaccessible client identities."""
     taxes=set()
     for side in ("dobavitelj","kupec"):
@@ -624,7 +634,7 @@ def suggest_client(s, u, d):
     taxes = {t for t in taxes if davcna_ok(t)}
     if not taxes:
         return None
-    matches = [c for c in s.query(ClientCompany).all() if tax_number(c.tax) in taxes]
+    matches = [c for c in (companies if companies is not None else s.query(ClientCompany).all()) if tax_number(c.tax) in taxes]
     if len(matches) != 1:
         return None
     c = matches[0]
@@ -638,12 +648,14 @@ def company_for(s,i):
     return s.get(ClientCompany,i.client_id) if i.client_id else None
 
 
-def out(i, s):
-    last = s.query(Push).filter_by(invoice_id=i.id).order_by(Push.id.desc()).first()
+def out(i, s, cache=None):
+    last = cache[0].get(i.id) if cache else s.query(Push).filter_by(invoice_id=i.id).order_by(Push.id.desc()).first()
     stanje = {"arhiviran":"Arhiviran","ocr_napaka":"Napaka OCR","obdelava":"V obdelavi","ocr_caka":"Čaka na OCR"}.get(i.status)
     stanje = stanje or (("V nabiralniku Minimax" if last.kind == "nabiralnik" else "Osnutek v Minimaxu") if last and last.status == "ok" else "Preveri prenos" if last and last.status in ("pending","unknown") else "Napaka" if last else "Pripravljen za prenos" if i.status == "potrjen" else "Čaka na pregled")
-    owner = s.get(User, i.user_id) if i.user_id is not None else None
-    return {"user_name": owner.display_name if owner else "", "id":i.id,"filename":i.filename,"mime":i.mime,"status":i.status,"warnings":i.warnings or [],"data":i.data or {},"created":i.created.isoformat(),"vrsta":kind_of(i.data or {},company_for(s,i)) if documents.kind(i.data or {}) == documents.INVOICE else documents.kind(i.data or {}),"stanje":stanje,"client_id":i.client_id,"user_id":i.user_id,"revision":i.revision,"napaka":last.error if last else None,"minimax_id":last.minimax_id if last and last.status == "ok" else None}
+    owner = cache[1].get(i.user_id) if cache else s.get(User,i.user_id) if i.user_id else None
+    company = cache[2].get(i.client_id) if cache else company_for(s,i)
+    reviewer = cache[1].get(cache[3].get(i.id)) if cache else None
+    return {"reviewer":reviewer.display_name if reviewer else "", "user_name": owner.display_name if owner else "", "id":i.id,"filename":i.filename,"mime":i.mime,"status":i.status,"warnings":i.warnings or [],"data":i.data or {},"created":i.created.isoformat(),"vrsta":kind_of(i.data or {},company) if documents.kind(i.data or {}) == documents.INVOICE else documents.kind(i.data or {}),"stanje":stanje,"client_id":i.client_id,"user_id":i.user_id,"revision":i.revision,"napaka":last.error if last else None,"minimax_id":last.minimax_id if last and last.status == "ok" else None}
 
 
 def own(s,u,iid):
@@ -955,9 +967,20 @@ def stop_ocr_worker():
 @app.get("/api/invoices")
 def list_(u=Depends(me), s=Depends(db)):
     rows=[]
-    for i in visible(s,u).options(defer(Invoice.file)).order_by(Invoice.id.desc()).all():
-        r=out(i,s)
-        if i.client_id is None and i.status=="pregled": r["suggested_client"]=suggest_client(s,u,i.data or {})
+    scope=visible(s,u)
+    ids=scope.with_entities(Invoice.id)
+    latest=s.query(func.max(Push.id)).filter(Push.invoice_id.in_(ids)).group_by(Push.invoice_id)
+    pushes={p.invoice_id:p for p in s.query(Push).filter(Push.id.in_(latest))}
+    people={p.id:p for p in s.query(User.id,User.display_name)}
+    companies={c.id:c for c in s.query(ClientCompany)}
+    reviewed=s.query(func.max(Audit.id)).filter(Audit.invoice_id.in_(ids),
+        Audit.action.in_(("potrjen","urejen"))).group_by(Audit.invoice_id)
+    reviewers=dict(s.query(Audit.invoice_id,Audit.user_id).filter(Audit.id.in_(reviewed)).all())
+    cache=(pushes,people,companies,reviewers)
+    for i in scope.options(defer(Invoice.file)).order_by(Invoice.id.desc()):
+        r=out(i,s,cache)
+        if i.client_id is None and i.status=="pregled":
+            r["suggested_client"]=suggest_client(s,u,i.data or {},companies.values())
         rows.append(r)
     return rows
 
@@ -1761,6 +1784,39 @@ def change_kind(b:BatchKind,u=Depends(me),s=Depends(db)):
         changed.append(i.id)
     s.commit()
     return dict(changed=changed,skipped=skipped)
+
+
+class MessageBody(BaseModel):
+    body:str=Field(min_length=1,max_length=2000)
+
+
+def thread_access(s,u,uid):
+    if u.role=="stranka" and u.id!=uid: raise HTTPException(404)
+    if u.role not in ("stranka","admin","racunovodja"): raise HTTPException(403)
+    account=s.get(User,uid)
+    if not account or not account.active or account.role!="stranka": raise HTTPException(404)
+    company=portal_company(s,account)
+    can_client(s,u,company.id)
+    return company.id
+
+
+@app.get("/api/messages/{uid}")
+def messages(uid:int,u=Depends(authenticated_user),s=Depends(db)):
+    uid=uid or u.id
+    cid=thread_access(s,u,uid)
+    rows=s.query(Message).filter_by(account=uid,client_id=cid).order_by(Message.id.desc()).limit(100).all()
+    return [dict(id=m.id,body=m.body,client=m.sender==uid,created=m.created) for m in reversed(rows)]
+
+
+@app.post("/api/messages/{uid}")
+def send_message(uid:int,b:MessageBody,u=Depends(authenticated_user),s=Depends(db)):
+    uid=uid or u.id
+    cid=thread_access(s,u,uid)
+    if not b.body.strip(): raise HTTPException(400)
+    s.add(Message(account=uid,client_id=cid,sender=u.id,body=b.body.strip()))
+    audit(s,u,"sporocilo",details={"account":uid})
+    s.commit()
+    return {"ok":True}
 
 
 class TestChange(BaseModel):

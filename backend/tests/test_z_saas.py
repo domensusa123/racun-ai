@@ -95,3 +95,21 @@ class SaaS(unittest.TestCase):
         url="/api/invoices/document-kind"
         self.assertEqual(self.api.post(url,headers=h,json=payload).json()["changed"],[row["id"]])
         self.assertEqual(self.api.post(url,headers=h,json=payload).status_code,409)
+
+    def test_messages(self):
+        a,b=self.trial("chat"),self.trial("outside")
+        with main.SessionLocal() as s:
+            org=s.query(main.User).filter_by(email="chat@example.test").one().org_id
+            c=main.ClientCompany(org_id=org,name="Chat",tax="56789")
+            x,y=[main.User(org_id=org,role="stranka",email=n+"@example.test") for n in ("first","second")]
+            s.add_all([c,x,y])
+            s.flush()
+            for u in (x,y):
+                s.add(main.Assignment(org_id=org,user_id=u.id,client_id=c.id))
+            s.commit()
+            hx,hy=[{"Authorization":"Bearer "+main.token(u)["token"]} for u in (x,y)]
+            url=f"/api/messages/{x.id}"
+        self.assertTrue(self.api.post(url,headers=a,json={"body":"Hello"}).is_success)
+        self.assertEqual(self.api.get("/api/messages/0",headers=hx).json()[0]["body"],"Hello")
+        for h in (hy,b):
+            self.assertEqual(self.api.get(url,headers=h).status_code,404)

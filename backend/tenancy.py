@@ -34,6 +34,7 @@ def constraints(conn):
     for table, field, parent in [
         ("invoices","user_id","users"), ("invoices","client_id","clients"),
         ("client_assignments","user_id","users"), ("client_assignments","client_id","clients"),
+        ("portal_messages","account","users"), ("portal_messages","sender","users"), ("portal_messages","client_id","clients"),
         ("doc_hashes","invoice_id","invoices")]:
         name = f"fk_{table}_{field}_org"
         if conn.dialect.name == "sqlite":

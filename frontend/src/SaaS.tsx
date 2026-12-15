@@ -120,3 +120,47 @@ export function Platform(){
     <h2 className="font-bold">Zgodovina sprememb</h2>{data.events.map((e,i)=><p key={i}>{e.created.slice(0,10)} · {e.action}</p>)}</>}
   </main>
 }
+
+export function Inbox({token,accounts}:{token:string,accounts?:{id:number,email:string,role:string,active:boolean,clients:number[]}[]}){
+  const [id,select]=useState(accounts?"":"0")
+  const [text,write]=useState(""),[error,fail]=useState("")
+  const [rows,set]=useState<{id:number,client:boolean,body:string,created:string}[]>([])
+  const headers={Authorization:"Bearer "+token,"Content-Type":"application/json"}
+  const url="/api/messages/"+id
+  const [version,refresh]=useState(0)
+  useEffect(()=>{
+    if(!id)return
+    let alive=true
+    const load=async()=>{
+      try{
+        const r=await fetch(url,{headers})
+        if(!r.ok)throw Error()
+        const data=await r.json()
+        if(alive){set(data);fail("")}
+      }catch{if(alive){set([]);fail("Pogovor ni na voljo.")}}
+    }
+    void load()
+    const timer=setInterval(load,20000)
+    return ()=>{alive=false;clearInterval(timer)}
+  },[token,id,version])
+  return <section className="space-y-3 rounded-xl border p-5 bg-white text-slate-900">
+    <h2 className="font-bold">Sporočila {rows.length>0&&"· "+rows.length}</h2>
+    {accounts&&<select className={field} value={id} onChange={e=>{set([]);write("");select(e.target.value)}}>
+      <option value="">Izberi račun stranke</option>
+      {accounts.filter(a=>a.active&&a.role==="stranka"&&a.clients.length===1).map(a=><option key={a.id} value={a.id}>{a.email}</option>)}
+    </select>}
+    {id&&<><div className="max-h-64 overflow-auto space-y-2" aria-live="polite">
+      {rows.map(m=><div key={m.id} className={"p-3 rounded-lg whitespace-pre-wrap break-words "+(m.client?"bg-slate-100":"bg-teal-50")}>
+        <small className="block font-semibold">{m.client?"Stranka":"Računovodstvo"} · {new Date(m.created+"Z").toLocaleString("sl-SI")}</small>{m.body}
+      </div>)}
+    </div><form className="flex gap-2" onSubmit={async e=>{
+      e.preventDefault()
+      try{
+        const r=await fetch(url,{method:"POST",headers,body:JSON.stringify({body:text})})
+        if(!r.ok)throw Error()
+        write("");refresh(n=>n+1)
+      }catch{fail("Pošiljanje ni uspelo.")}
+    }}><input className={field} value={text} placeholder="Sporočilo" required maxLength={2000} onChange={e=>write(e.target.value)}/>
+    <button className={button}>Pošlji</button></form></>}{error}
+  </section>
+}

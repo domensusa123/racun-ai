@@ -1,4 +1,4 @@
-import {Credits,Landing} from "./SaaS"
+import {Credits,Landing,Inbox} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { inp, btnP, btnS, card } from "./uiStyles";
 import { useCallback, useEffect, useState, useRef } from "react";
@@ -14,7 +14,7 @@ type UploadItem = {
   saved?: Inv;
 };
 
-type Inv = { id: number; revision: number; client_id: number | null; user_id: number; user_name?: string; created: string; mime: string; filename: string; status: string; stanje: string; vrsta: string; data: any; warnings: string[]; napaka?: string | null; minimax_id?: string | null; suggested_client?: {id:number;name:string;tax:string;kind:string}|null };
+type Inv = { id: number; revision: number; client_id: number | null; user_id: number; user_name?: string; reviewer?: string; created: string; mime: string; filename: string; status: string; stanje: string; vrsta: string; data: any; warnings: string[]; napaka?: string | null; minimax_id?: string | null; suggested_client?: {id:number;name:string;tax:string;kind:string}|null };
 
 const ICON: Record<string, string> = {
   upload: "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242M12 12v9m4-4-4-4-4 4",
@@ -683,6 +683,7 @@ export default function App() {
       </nav>
       <main className="mx-auto w-full max-w-screen-2xl flex-1 space-y-5 px-4 py-5 pb-28 lg:pb-5 xl:px-6">
         <Credits key={tok} token={tok} admin={admin}/>
+        {tab==="clients"&&admin&&<Inbox key={tok} token={tok} accounts={employees}/> }
         {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
         <div className="text-xs text-slate-500 flex flex-wrap gap-3 items-center"><span className={syncError?"text-red-600":"text-emerald-600"}>{syncError?"Sinhronizacija ni uspela – ponovni poskus samodejno":syncTime?`● Sinhronizirano ob ${syncTime}`:"Povezovanje…"}</span><span>{profile?.shared_access?"Skupno delovno okolje":"Dodeljeni in lastni računi"} · osvežitev vsakih 10 s</span>{admin&&dbType==="sqlite"&&<span className="text-amber-600">SQLite: preveri trajno shranjevanje na Renderju.</span>}</div>
 
@@ -696,7 +697,7 @@ export default function App() {
             <div className={`${card} p-5`}><h2 className="font-semibold mb-5">Računi po mesecih</h2><div className="flex gap-2 items-end h-36">{Object.entries(overview?.months||{}).sort().slice(-6).map(([m,n])=><div key={m} className="flex-1 min-w-0 flex flex-col items-center justify-end h-full gap-1"><span className="text-xs">{String(n)}</span><div className="w-full max-w-10 bg-green-500 rounded-t" style={{height:`${100*Number(n)/Math.max(1,...Object.values(overview?.months||{}).map(Number))}%`}}/><span className="text-[10px] text-slate-500 truncate max-w-full">{m}</span></div>)}</div>{!Object.keys(overview?.months||{}).length&&<p className="text-sm text-slate-500">Ni podatkov.</p>}</div>
             <div className={`${card} p-5 space-y-3`}><h2 className="font-semibold">Status računov</h2>{Object.entries(overview?.statuses||{}).map(([label,n])=><div key={label}><div className="flex justify-between gap-2 text-xs"><span>{label}</span><b>{String(n)}</b></div><div className="h-2 mt-1 rounded bg-slate-100 dark:bg-slate-800"><div className="h-full rounded bg-blue-600" style={{width:`${Math.min(100,100*Number(n)/Math.max(1,overview?.total||0))}%`}}/></div></div>)}{!Object.keys(overview?.statuses||{}).length&&<p className="text-sm text-slate-500">Ni podatkov.</p>}</div>
           </div>
-          <div className={`${card} overflow-hidden`}><div className="flex flex-wrap items-center justify-between gap-2 p-5"><h2 className="text-lg font-bold">Zadnji naloženi računi</h2><button className={btnS} onClick={()=>setTab("racuni")}>Odpri vse račune</button></div><div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="bg-slate-100 dark:bg-slate-800 text-slate-500"><tr>{["Dobavitelj","Številka računa","Datum","Znesek","Status","Naložil"].map(x=><th key={x} className="px-4 py-3 font-medium whitespace-nowrap">{x}</th>)}</tr></thead><tbody>{[...list].sort((a,b)=>b.created.localeCompare(a.created)).slice(0,8).map(i=><tr key={i.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"><td className="px-4 py-3"><button className="flex items-center gap-2 text-left font-semibold hover:underline" onClick={()=>{pick(i);setTab("racuni");}}><Ico n="file" c="w-5 h-5 text-red-600 shrink-0"/>{get(i.data,"dobavitelj.naziv")||i.filename}</button></td><td className="px-4 py-3">{get(i.data,"stevilka_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap">{get(i.data,"datum_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap font-medium">{eur(get(i.data,"skupaj_bruto"))}</td><td className="px-4 py-3"><Chip s={i.stanje}/></td><td className="px-4 py-3 whitespace-nowrap">{i.user_name||`Uporabnik #${i.user_id}`}</td></tr>)}</tbody></table>{!list.length&&<p className="p-8 text-center text-sm text-slate-500">Ni še naloženih računov.</p>}</div></div>
+          <div className={`${card} overflow-hidden`}><div className="flex flex-wrap items-center justify-between gap-2 p-5"><h2 className="text-lg font-bold">Zadnji naloženi računi</h2><button className={btnS} onClick={()=>setTab("racuni")}>Odpri vse račune</button></div><div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="bg-slate-100 dark:bg-slate-800 text-slate-500"><tr>{["Dobavitelj","Številka računa","Datum","Znesek","Status","Naložil"].map(x=><th key={x} className="px-4 py-3 font-medium whitespace-nowrap">{x}</th>)}</tr></thead><tbody>{[...list].sort((a,b)=>b.created.localeCompare(a.created)).slice(0,8).map(i=><tr key={i.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"><td className="px-4 py-3"><button className="flex items-center gap-2 text-left font-semibold hover:underline" onClick={()=>{pick(i);setTab("racuni");}}><Ico n="file" c="w-5 h-5 text-red-600 shrink-0"/>{get(i.data,"dobavitelj.naziv")||i.filename}</button></td><td className="px-4 py-3">{get(i.data,"stevilka_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap">{get(i.data,"datum_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap font-medium">{eur(get(i.data,"skupaj_bruto"))}</td><td className="px-4 py-3"><Chip s={i.stanje}/></td><td className="px-4 py-3 whitespace-nowrap">{i.user_name||`Uporabnik #${i.user_id}`}{i.reviewer&&" · Pregledal "+i.reviewer}</td></tr>)}</tbody></table>{!list.length&&<p className="p-8 text-center text-sm text-slate-500">Ni še naloženih računov.</p>}</div></div>
         </section>}
         {tab === "clients" && <section className="space-y-4"><h1 className="text-2xl font-bold">Poslovne stranke</h1>{admin&&<div className={`${card} p-5 space-y-3`}>
           <h2 className="font-semibold">Dostop do portala</h2>
@@ -931,7 +932,7 @@ export default function App() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{get(i.data, "dobavitelj.naziv") || i.filename}</div>
                     <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-slate-500"><span className="truncate">{get(i.data, "stevilka_racuna") || "brez številke"}</span><span className="font-medium text-slate-700 dark:text-slate-300">{eur(get(i.data, "skupaj_bruto"))}</span></div>
-                    <p className="text-xs text-slate-500 mt-1">Naložil: {i.user_name||`Uporabnik #${i.user_id}`}</p>{!i.client_id&&i.suggested_client&&<p className="text-xs text-blue-700 dark:text-blue-300">Predlog stranke: {i.suggested_client.name}</p>}<div className="mt-2"><Chip s={i.stanje} /></div>
+                    <p className="text-xs text-slate-500 mt-1">Naložil: {i.user_name||`Uporabnik #${i.user_id}`}{i.reviewer&&" · Pregledal "+i.reviewer}</p>{!i.client_id&&i.suggested_client&&<p className="text-xs text-blue-700 dark:text-blue-300">Predlog stranke: {i.suggested_client.name}</p>}<div className="mt-2"><Chip s={i.stanje} /></div>
                   </div>
                 </button></li>))}
             </ul>

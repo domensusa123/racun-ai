@@ -229,7 +229,7 @@ def me(request:Request,u=Depends(authenticated_user)):
         allowed = {
             ("GET","/api/me"),("PUT","/api/me/name"),("POST","/api/me/presence"),
             ("GET","/api/workspace"),("GET","/api/clients"),
-            ("GET","/api/invoices"),("POST","/api/invoices"),
+            ("GET","/api/invoices"),("POST","/api/invoices"),("POST","/api/invoices/archive"),("POST","/api/invoices/document-kind"),
         }
         scan_route = (
             (method=="PUT" and re.fullmatch(r"/api/invoices/[0-9]+",path))
@@ -1717,6 +1717,50 @@ def plans(s=Depends(db)):
 def subscription(u=Depends(authenticated_user),s=Depends(db)):
     if u.role=="stranka": raise HTTPException(403)
     return billing.snapshot(s,u.org_id)
+
+
+@app.post("/api/invoices/archive")
+def import_archive(file:UploadFile=File(...),client_id:int|None=Form(None),u=Depends(me),s=Depends(db)):
+    from contextlib import ExitStack
+    import archive
+    require(u,"racunovodja","zaposleni")
+    if client_id is not None: can_client(s,u,client_id)
+    with ExitStack() as stack:
+        files=archive.unpack(file.file,stack,MAX_FILES,MAX_BYTES,sniff)
+        return accept_upload(files,client_id,True,u,s)
+
+
+class BatchKind(BaseModel):
+    documents:list[DeleteDocument]=Field(min_length=1,max_length=100)
+    kind:str=Field(pattern="^(racun|dokument|neznano|bancni_izpisek)$")
+
+
+@app.post("/api/invoices/document-kind")
+def change_kind(b:BatchKind,u=Depends(me),s=Depends(db)):
+    require(u,"racunovodja","zaposleni")
+    write_lock(s)
+    changed,skipped=[],[]
+    for item in b.documents:
+        i=visible(s,u).options(defer(Invoice.file)).filter_by(id=item.id).first()
+        if not i: raise HTTPException(404)
+        check_revision(i,item.revision)
+        if i.created.isoformat()!=item.created: raise HTTPException(409)
+        try:
+            editable(s,i)
+        except HTTPException:
+            skipped.append(i.id)
+            continue
+        if i.status!="pregled" or documents.kind(i.data or {})==b.kind:
+            skipped.append(i.id)
+            continue
+        data={**(i.data or {}),"vrsta_dokumenta":b.kind}
+        if s.query(Invoice).filter_by(id=i.id,revision=item.revision).update(
+            {Invoice.data:data,Invoice.warnings:document_warnings(data),Invoice.revision:item.revision+1},
+            synchronize_session=False)!=1: raise HTTPException(409)
+        audit(s,u,"vrsta_spremenjena",i,{"vrsta":b.kind})
+        changed.append(i.id)
+    s.commit()
+    return dict(changed=changed,skipped=skipped)
 
 
 class TestChange(BaseModel):

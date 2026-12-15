@@ -167,6 +167,7 @@ export default function App() {
   const [exportResult, setExportResult] = useState<{id: number | null; href?: string; filename?: string; message?: string; error?: boolean} | null>(null);
   const exportUrl = exportResult?.href;
   useEffect(() => () => { if (exportUrl) URL.revokeObjectURL(exportUrl); }, [exportUrl]);
+  const [page,setPage]=useState(0), [order,setOrder]=useState("latest");
   const [bulkKind, setBulkKind] = useState("");
   const [list, setList] = useState<Inv[]>([]);
   const [sel, setSel] = useState<Inv | null>(null);
@@ -567,6 +568,9 @@ export default function App() {
   const stale = !!(sel && latest && (latest.revision>sel.revision || (latest.revision===sel.revision && latest.stanje!==sel.stanje)));
   const locked = stale || !canEdit || ["Osnutek v Minimaxu","V nabiralniku Minimax","Preveri prenos","Arhiviran","V obdelavi","Čaka na OCR"].includes(sel?.stanje || "");
   const filtered = list.filter(i => (!kindFilter || i.vrsta===kindFilter) && (!clientId || String(i.client_id)===clientId) && (!statusFilter || i.stanje===statusFilter) && (!month || i.created.startsWith(month)) && (!employeeFilter || String(i.user_id)===employeeFilter) && (!search || [i.filename,get(i.data,"dobavitelj.naziv"),get(i.data,"kupec.naziv"),get(i.data,"stevilka_racuna")].join(" ").toLowerCase().includes(search.toLowerCase())));
+  if(order==="name")filtered.sort((a,b)=>a.filename.localeCompare(b.filename,"sl"));
+  if(order==="old")filtered.reverse();
+  const lastPage=Math.max(0,Math.ceil(filtered.length/30)-1), currentPage=Math.min(page,lastPage);
   const selectedDocuments = filtered.filter(invoice => checked.has(invoice.id));
   const allVisibleChecked = filtered.length > 0 && selectedDocuments.length === filtered.length;
   const toggleVisibleDocuments = () => {
@@ -803,6 +807,47 @@ export default function App() {
               <label className={btnP}><Ico n="file" c="w-4 h-4" />Izberi datoteke<input hidden type="file" multiple accept="application/pdf,image/*" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
               <label className={btnS}><Ico n="camera" c="w-4 h-4" />Fotografiraj<input hidden type="file" accept="image/*" capture="environment" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
             </div>
+            {canEdit&&<div className="flex justify-center gap-2 flex-wrap mt-3">
+              <label className={btnS}>Uvozi ZIP<input type="file" hidden accept=".zip" disabled={busy||batchActive} onChange={async e=>{
+                const file=e.target.files?.[0];e.target.value=""
+                if(!file)return
+                const body=new FormData()
+                body.append("file",file)
+                if(clientId)body.append("client_id",clientId)
+                setBusy(true)
+                try{
+                  const rows=await (await api("/invoices/archive",{method:"POST",body})).json()
+                  setMsg("V čakalni vrsti: "+rows.filter((r:any)=>r.id).length+" / "+rows.length)
+                  await load()
+                }catch(e){setMsg(String(e))}finally{setBusy(false)}
+              }}/></label>
+              <label className={btnS}>Razdeli PDF<input hidden type="file" accept=".pdf" disabled={busy||batchActive} onChange={async e=>{
+                const f=e.target.files?.[0];e.target.value=""
+                if(!f)return
+                try{
+                  if(f.size>50*1024*1024)throw Error("Največ 50 MB.")
+                  const {PDFDocument}=await import("pdf-lib")
+                  const source=await PDFDocument.load(await f.arrayBuffer())
+                  const total=source.getPageCount()
+                  const cuts=prompt("PDF ima "+total+" strani. Vnesi začetne strani računov po prvem, ločene z vejico (npr. 3,5).")
+                  if(!cuts)return
+                  const pages=[1,...cuts.split(",").map(Number),total+1]
+                  if(pages.length>MAX_BATCH+1||pages.some((p,i)=>!Number.isInteger(p)||(i>0&&p<=pages[i-1])))throw Error("Neveljavne meje računov.")
+                  const files:File[]=[]
+                  let bytes=0
+                  for(let j=1;j<pages.length;j++){
+                    const pdf=await PDFDocument.create()
+                    const indices=Array.from({length:pages[j]-pages[j-1]},(_,k)=>pages[j-1]-1+k)
+                    for(const page of await pdf.copyPages(source,indices))pdf.addPage(page)
+                    const data=await pdf.save()
+                    bytes+=data.length
+                    if(bytes>100*1024*1024)throw Error("Skupaj največ 100 MB.")
+                    files.push(new File([new Uint8Array(data)],f.name.slice(0,-4)+"-"+j+".pdf",{type:"application/pdf"}))
+                  }
+                  if(localStorage.getItem("tok")===tok)upload(files)
+                }catch(e){setMsg(String(e))}
+              }}/></label>
+            </div>}
             {canEdit&&<MultiPageScan key={tok} disabled={batchActive||!canEdit} onPDF={pdf=>{if(localStorage.getItem("tok")===tok&&!processing.current)upload([pdf]);}}/>}
             <label className="mt-4 inline-flex items-center gap-2 text-sm"><input type="checkbox" checked={backgroundOCR} disabled={batchActive} onChange={e=>setBackgroundOCR(e.target.checked)}/> OCR na strežniku po nalaganju</label>
             {backgroundOCR&&<p className="text-xs text-slate-500 mt-1">Ko so vsi dokumenti sprejeti, lahko zapreš brskalnik. Rezultati se prikažejo v seznamu računov.</p>}
@@ -845,12 +890,35 @@ export default function App() {
                   <button type="button" className={btnS} disabled={busy || downloading || dirty || !bulkKind} onClick={changeSelectedKind}>
                     Nastavi vrsto ({selectedDocuments.length})
                   </button>
+                  {admin&&<button className={btnS} disabled={busy||dirty} onClick={async()=>{
+                    const rows=selectedDocuments.filter(i=>i.status==="pregled"&&!i.warnings.length&&(!i.data.vrsta_dokumenta||i.data.vrsta_dokumenta==="racun"))
+                    if(!rows.length||!confirm("Potrdi izbrane račune brez opozoril ("+rows.length+")?"))return
+                    setBusy(true)
+                    let done=0
+                    try{
+                      for(const i of rows){
+                        if(localStorage.getItem("tok")!==tok)break
+                        try{await jpost("/invoices/"+i.id,{data:i.data,revision:i.revision,confirm:true,acknowledge:false},"PUT");done++}
+                        catch{continue}
+                      }
+                      await load()
+                      setMsg("Potrjeno "+done+" od "+selectedDocuments.length+". Preostale preverite posamično.")
+                    }finally{setBusy(false)}
+                  }}>Potrdi brez opozoril</button>}
                   {dirty && <p className="text-xs text-slate-500">Najprej shrani ali zavrzi odprte spremembe.</p>}
                 </div>
               )}
             <ul className="space-y-2">
+              <li className="flex items-center flex-wrap gap-2 text-sm">
+                <select aria-label="Razvrsti" value={order} onChange={e=>{setOrder(e.target.value);setPage(0)}}>
+                  <option value="latest">Najnovejši</option><option value="old">Najstarejši</option><option value="name">Ime datoteke</option>
+                </select>
+                <button className={btnS} disabled={!currentPage} onClick={()=>setPage(currentPage-1)}>←</button>
+                {currentPage+1} / {lastPage+1}
+                <button className={btnS} disabled={currentPage>=lastPage} onClick={()=>setPage(currentPage+1)}>→</button>
+              </li>
               {!filtered.length && <li className={`${card} p-6 text-center text-sm text-slate-500`}>Za izbrane filtre ni računov.</li>}
-              {filtered.map(i => (
+              {filtered.slice(currentPage*30,currentPage*30+30).map(i => (
                 <li key={i.id} className="flex items-center gap-2"><input type="checkbox" className="h-5 w-5 shrink-0" aria-label={`Izberi dokument ${i.filename} (#${i.id})`} checked={checked.has(i.id)} disabled={busy || downloading} onChange={e => {
                   const selected = e.currentTarget.checked;
                   setChecked(previous => {

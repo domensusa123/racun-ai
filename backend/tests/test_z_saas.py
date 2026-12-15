@@ -72,3 +72,26 @@ class SaaS(unittest.TestCase):
             self.assertTrue(self.api.post(url,headers=headers,content=raw).json()[key])
         result=self.api.get("/api/subscription",headers=h).json()
         self.assertEqual((result["status"],result["quota"]),("cancelled",42))
+
+    def test_archive(self):
+        h=self.trial("archive")
+        def upload(name,data):
+            buf=main.io.BytesIO()
+            with main.zipfile.ZipFile(buf,"w",main.zipfile.ZIP_DEFLATED) as z:
+                z.writestr(name,data)
+            return self.api.post("/api/invoices/archive",headers=h,files={"file":("a.zip",buf.getvalue())})
+        for name,data in [("../a.pdf",b"%PDF-x"),("a.pdf",b"%PDF-"+b"A"*200000),("a.zip",b"PK")]:
+            self.assertEqual(upload(name,data).status_code,400)
+        r=upload("a.pdf",b"%PDF-1.4 synthetic")
+        self.assertEqual(r.status_code,200,r.text)
+        row=r.json()[0]
+        self.assertEqual(row["status"],"ocr_caka")
+        with main.SessionLocal() as s:
+            i=s.get(main.Invoice,row["id"])
+            i.status="pregled"
+            i.data={"vrsta_dokumenta":"dokument"}
+            s.commit()
+        payload=dict(documents=[row],kind="racun")
+        url="/api/invoices/document-kind"
+        self.assertEqual(self.api.post(url,headers=h,json=payload).json()["changed"],[row["id"]])
+        self.assertEqual(self.api.post(url,headers=h,json=payload).status_code,409)

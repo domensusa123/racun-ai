@@ -27,7 +27,7 @@ SECRET = os.environ["JWT_SECRET"]            # obvezno; brez tega se strežnik n
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
 DAILY = int(os.environ.get("MAX_PER_DAY", "200"))
 MAX_FILE_MB = 50
-MAX_BYTES, MAX_FILES = MAX_FILE_MB * 1024 * 1024, 10
+MAX_BYTES, MAX_FILES = MAX_FILE_MB * 1024 * 1024, max(1,min(100,int(os.getenv("MAX_FILES","50"))))
 DB_URL = os.environ.get("DATABASE_URL", "sqlite:///./app.db")
 DB_URL = re.sub(r"^postgres(ql)?://", "postgresql+psycopg2://", DB_URL)   # Render/Heroku format
 INVITE = os.environ.get("INVITE_CODE", "")   # če je nastavljena, se lahko registrira samo, kdor jo pozna
@@ -35,6 +35,7 @@ engine = create_engine(DB_URL, pool_pre_ping=True)
 SessionLocal, Base = sessionmaker(engine), declarative_base()
 
 
+import billing
 import tenancy
 tenancy.install(SessionLocal)
 
@@ -153,6 +154,7 @@ def migrate():
             for name, ddl in columns.items():
                 if name not in existing: conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_invoices_client_id ON invoices(client_id)"))
+        billing.migrate(conn)
         tenancy.constraints(conn)
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_clients_org_tax ON clients(org_id,tax)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_org_status ON invoices(org_id,status,created)"))
@@ -329,6 +331,7 @@ def trial(b:ClientRegistration,request:Request,s=Depends(db)):
     try:
         s.add(org)
         s.flush()
+        billing.start(s,org.id)
         user=User(email=email,pw=hpw(b.password),role="admin",org_id=org.id)
         s.add(user)
         s.commit()
@@ -508,6 +511,10 @@ def extract(data: bytes, mime: str) -> dict:
     msgs = [{"role": "user", "content": [block, {"type": "text", "text": documents.CLASSIFICATION_PROMPT + "\n" + PROMPT}]}]
     for _ in range(3):                            # popravljanje neveljavnih odgovorov
         r = _ai_client.messages.create(model=MODEL, max_tokens=6000, messages=msgs)
+        counts=billing.usage.get()
+        if counts is not None and getattr(r,"usage",None):
+            counts[0]+=r.usage.input_tokens
+            counts[1]+=r.usage.output_tokens
         text = "".join(b.text for b in r.content if b.type == "text")
         try:
             d = json.loads(re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip())
@@ -521,6 +528,12 @@ def extract(data: bytes, mime: str) -> dict:
         msgs += [{"role": "assistant", "content": text},
                  {"role": "user", "content": "Odgovor ni veljaven JSON. Vrni SAMO veljaven JSON po shemi."}]
     raise HTTPException(502, "AI ni vrnil veljavnih podatkov.")
+
+
+def metered(i):
+    blob,mime=i.file,i.mime
+    key=f"{i.id}-{i.created}-{i.revision}"
+    return billing.run(SessionLocal,i.org_id,key,MODEL,lambda:extract(blob,mime))
 
 
 def document_warnings(data):
@@ -690,7 +703,7 @@ def accept_upload(files,client_id,defer_ocr,u,s):
         if defer_ocr:
             res.append(out(i,s)); continue
         try:
-            d = extract(b,mime); i.data=d; i.warnings=document_warnings(d); i.status="pregled"; audit(s,u,"ocr_uspel",i)
+            d = metered(i); i.data=d; i.warnings=document_warnings(d); i.status="pregled"; audit(s,u,"ocr_uspel",i)
         except Exception:
             i.status="ocr_napaka"; i.warnings=["AI obdelava ni uspela. Original je shranjen; poskusi ponovno."]; audit(s,u,"ocr_napaka",i)
         i.ocr_lease=None; s.commit(); res.append(out(i,s))
@@ -891,10 +904,11 @@ def process_queued_invoice():
         permitted = bool(u and u.active and u.role in ("admin","racunovodja","zaposleni","stranka") and
             (i.client_id is None or shared(u) or i.client_id in allowed_ids(s,u)))
         blob, mime = i.file, i.mime
+        s.expunge(i)
     try:
         if not permitted:
             raise ValueError("Access changed")
-        d = extract(blob,mime)
+        d = metered(i)
         w, state = document_warnings(d), "pregled"
     except Exception:
         d,w,state = {},["AI obdelava ni uspela. Original je shranjen; poskusi ponovno."],"ocr_napaka"
@@ -1066,7 +1080,7 @@ def retry(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
     editable(s,i)
     if s.query(Invoice).filter_by(id=i.id,revision=i.revision).update({Invoice.status:"obdelava",Invoice.ocr_lease:datetime.utcnow(),Invoice.revision:i.revision+1},synchronize_session=False)!=1: raise HTTPException(409,"Račun se je spremenil.")
     s.commit(); s.refresh(i)
-    try: i.data=extract(i.file,i.mime); i.warnings=document_warnings(i.data); i.status="pregled"; audit(s,u,"ocr_uspel",i)
+    try: i.data=metered(i); i.warnings=document_warnings(i.data); i.status="pregled"; audit(s,u,"ocr_uspel",i)
     except Exception: i.status="ocr_napaka"; i.warnings=["AI obdelava ni uspela."]; audit(s,u,"ocr_napaka",i)
     i.ocr_lease=None; s.commit(); return out(i,s)
 
@@ -1690,6 +1704,18 @@ def export_xlsx(u=Depends(me),s=Depends(db)):
     for col,width in zip("ABCDEFGHIJ",[10,30,30,22,16,15,15,15,12,28]): ws.column_dimensions[col].width=width
     buf=io.BytesIO(); wb.save(buf)
     return Response(buf.getvalue(),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":"attachment; filename=racuni.xlsx"})
+
+
+@app.get("/api/plans")
+def plans(s=Depends(db)):
+    return {"plans":s.query(billing.Plan).order_by(billing.Plan.cents.asc().nullslast()).all(),
+            "contact":os.getenv("CONTACT_EMAIL",""),"test":os.getenv("TEST_BILLING")=="1"}
+
+
+@app.get("/api/subscription")
+def subscription(u=Depends(authenticated_user),s=Depends(db)):
+    if u.role=="stranka": raise HTTPException(403)
+    return billing.snapshot(s,u.org_id)
 
 
 if os.path.isdir("static"):

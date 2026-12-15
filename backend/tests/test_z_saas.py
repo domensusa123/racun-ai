@@ -29,3 +29,23 @@ class SaaS(unittest.TestCase):
             s.add(main.Assignment(org_id=ub.org_id,user_id=ub.id,client_id=client))
             with self.assertRaises(main.IntegrityError):
                 s.commit()
+
+    def test_credit_race(self):
+        from concurrent.futures import ThreadPoolExecutor
+        b=main.billing
+        h=self.trial("race")
+        with main.SessionLocal() as s:
+            org=s.query(main.User).filter_by(email="race@example.test").one().org_id
+            s.get(b.Subscription,org).custom=1
+            s.commit()
+        with self.assertRaises(ValueError):
+            b.run(main.SessionLocal,org,"bad","fake",lambda: int("bad"))
+        def run(n):
+            try:
+                return b.run(main.SessionLocal,org,str(n),"fake",lambda:1)
+            except main.HTTPException as e:
+                self.assertEqual(e.status_code,402)
+                return 0
+        with ThreadPoolExecutor(5) as pool:
+            self.assertEqual(sum(pool.map(run,range(10))),1)
+        self.assertEqual(self.api.get("/api/subscription",headers=h).json()["warning"],100)

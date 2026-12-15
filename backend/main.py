@@ -76,6 +76,7 @@ class Invoice(tenancy.Scoped, Base):
     data, warnings = Column(JSON), Column(JSON)
     status = Column(String, default="pregled")
     created = Column(DateTime, default=datetime.utcnow)
+    ocr_job = Column(Integer,default=0,nullable=False)
     ocr_lease = Column(DateTime, nullable=True)
 
 
@@ -141,7 +142,7 @@ def migrate():
     additions = {"users": {"password_change": "BOOLEAN DEFAULT FALSE NOT NULL",
                            "totp_secret": "TEXT", "totp_counter": "INTEGER DEFAULT -1 NOT NULL",
                            "recovery_hashes": "JSON", "requested_company": "VARCHAR(200) DEFAULT '' NOT NULL", "display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
-                 "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "ocr_lease": "TIMESTAMP"}}
+                 "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "ocr_job":"INTEGER DEFAULT 0 NOT NULL","ocr_lease": "TIMESTAMP"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
         Base.metadata.create_all(conn)
@@ -530,10 +531,10 @@ def extract(data: bytes, mime: str) -> dict:
     raise HTTPException(502, "AI ni vrnil veljavnih podatkov.")
 
 
-def metered(i):
+def metered(i,recovery=False):
     blob,mime=i.file,i.mime
-    key=f"{i.id}-{i.created}-{i.revision}"
-    return billing.run(SessionLocal,i.org_id,key,MODEL,lambda:extract(blob,mime))
+    key=f"{i.id}-{i.created}-{i.ocr_job}"
+    return billing.run(SessionLocal,i.org_id,key,MODEL,lambda:extract(blob,mime),recovery)
 
 
 def document_warnings(data):
@@ -908,7 +909,7 @@ def process_queued_invoice():
     try:
         if not permitted:
             raise ValueError("Access changed")
-        d = metered(i)
+        d = metered(i,recovery=True)
         w, state = document_warnings(d), "pregled"
     except Exception:
         d,w,state = {},["AI obdelava ni uspela. Original je shranjen; poskusi ponovno."],"ocr_napaka"
@@ -1078,7 +1079,7 @@ def retry(iid:int,revision:int|None=None,u=Depends(me),s=Depends(db)):
     require(u,"racunovodja","zaposleni"); write_lock(s); i=own(s,u,iid); check_revision(i,revision)
     if i.status not in ("ocr_napaka","pregled"): raise HTTPException(409,"Ponovni OCR ni dovoljen.")
     editable(s,i)
-    if s.query(Invoice).filter_by(id=i.id,revision=i.revision).update({Invoice.status:"obdelava",Invoice.ocr_lease:datetime.utcnow(),Invoice.revision:i.revision+1},synchronize_session=False)!=1: raise HTTPException(409,"Račun se je spremenil.")
+    if s.query(Invoice).filter_by(id=i.id,revision=i.revision).update({Invoice.status:"obdelava",Invoice.ocr_lease:datetime.utcnow(),Invoice.ocr_job:Invoice.ocr_job+1,Invoice.revision:i.revision+1},synchronize_session=False)!=1: raise HTTPException(409,"Račun se je spremenil.")
     s.commit(); s.refresh(i)
     try: i.data=metered(i); i.warnings=document_warnings(i.data); i.status="pregled"; audit(s,u,"ocr_uspel",i)
     except Exception: i.status="ocr_napaka"; i.warnings=["AI obdelava ni uspela."]; audit(s,u,"ocr_napaka",i)
@@ -1716,6 +1717,104 @@ def plans(s=Depends(db)):
 def subscription(u=Depends(authenticated_user),s=Depends(db)):
     if u.role=="stranka": raise HTTPException(403)
     return billing.snapshot(s,u.org_id)
+
+
+class TestChange(BaseModel):
+    action: str = Field(pattern="^(START|BUSINESS|PRO|cancel)$")
+    event: str = Field(pattern="^[a-zA-Z0-9-]{16,64}$")
+
+
+def apply_test(s,org,b,actor=None):
+    if os.getenv("TEST_BILLING")!="1":
+        raise HTTPException(403,"Testni obračun je izklopljen.")
+    sub,p,q=billing.lock(s,org)
+    eid=f"test-{org}-{b.event}"
+    previous=s.get(billing.Change,eid)
+    if previous:
+        if previous.action!=b.action: raise HTTPException(409)
+        return {"duplicate":True}
+    if b.action=="cancel":
+        sub.status="cancelled"
+        cents=0
+    else:
+        if sub.status in ("expired","trial"):
+            sub.until=billing.next_month(datetime.utcnow())
+        sub.status="test"
+        sub.plan=b.action
+        cents=s.get(billing.Plan,b.action).cents
+    s.add(billing.Change(org=org,actor=actor,event=eid,action=b.action,cents=cents))
+    s.commit()
+    return {"test":True}
+
+
+@app.post("/api/subscription/test")
+def checkout(b:TestChange,u=Depends(me),s=Depends(db)):
+    require(u)
+    return apply_test(s,u.org_id,b,u.id)
+
+
+class Webhook(TestChange):
+    org: int = Field(gt=0)
+
+
+@app.post("/api/test/webhook")
+async def webhook(request:Request,timestamp:int=Header(),signature:str=Header(),s=Depends(db)):
+    secret=os.getenv("TEST_WEBHOOK_SECRET","")
+    raw=await request.body()
+    expected=hmac.new(secret.encode(),str(timestamp).encode()+b"."+raw,hashlib.sha256).hexdigest()
+    if len(secret)<32 or abs(time.time()-timestamp)>300 or not hmac.compare_digest(expected,signature):
+        raise HTTPException(401)
+    try: event=Webhook.model_validate_json(raw)
+    except ValueError: raise HTTPException(400) from None
+    if not s.get(Organization,event.org): raise HTTPException(404)
+    return apply_test(s,event.org,event)
+
+
+def owner(request:Request,authorization:str=Header("")):
+    throttle(request)
+    secret=os.getenv("PLATFORM_TOKEN","")
+    if len(secret)<40 or not hmac.compare_digest(authorization.encode(),("Bearer "+secret).encode()):
+        raise HTTPException(403)
+
+
+@app.get("/api/platform",dependencies=[Depends(owner)])
+def platform(s=Depends(db)):
+    B=billing
+    users=dict(s.query(User.org_id,func.count(User.id)).group_by(User.org_id).all())
+    costs={o:(n,c) for o,n,c in s.query(B.Attempt.org,func.count(),func.sum(B.Attempt.usd)).group_by(B.Attempt.org)}
+    errors=dict(s.query(Invoice.org_id,func.count()).filter_by(status="ocr_napaka").group_by(Invoice.org_id))
+    rows=s.query(Organization,B.Subscription,B.Period.used).join(B.Subscription,B.Subscription.org==Organization.id).outerjoin(
+        B.Period,(B.Period.org==Organization.id)&(B.Period.end==B.Subscription.until)).all()
+    return {"organizations":[dict(id=o.id,name=o.name,users=users.get(o.id,0),plan=sub.plan,status=sub.status,
+            quota=sub.custom,used=used or 0,errors=errors.get(o.id,0),calls=costs.get(o.id,(0,None))[0],
+            usd=costs.get(o.id,(0,None))[1]) for o,sub,used in rows],
+            "events":s.query(B.Change).order_by(B.Change.created.desc()).limit(100).all(),
+            "test_cents":s.query(func.sum(B.Change.cents)).filter(B.Change.event.like("test-%")).scalar() or 0}
+
+
+class Config(BaseModel):
+    quota:int=Field(ge=0,le=1000000)
+    cents:int|None=Field(default=None,ge=0,le=10000000)
+    days:int|None=Field(default=None,ge=1,le=365)
+
+
+@app.put("/api/platform/{target}",dependencies=[Depends(owner)])
+def configure(target:str,b:Config,s=Depends(db)):
+    org=None
+    if target.isdecimal():
+        org=int(target)
+        if not s.get(Organization,org): raise HTTPException(404)
+        sub,_,_=billing.lock(s,org)
+        sub.custom=b.quota
+    else:
+        plan=s.get(billing.Plan,target)
+        if not plan: raise HTTPException(404)
+        plan.quota=b.quota
+        if b.cents is not None and target!="TRIAL": plan.cents=b.cents
+        if target=="TRIAL" and b.days: plan.days=b.days
+    s.add(billing.Change(event="admin-"+secrets.token_hex(16),org=org,action=target+" "+b.model_dump_json()))
+    s.commit()
+    return {"ok":True}
 
 
 if os.path.isdir("static"):

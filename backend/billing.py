@@ -110,19 +110,22 @@ def snapshot(s,org):
     return data
 
 
-def run(factory,org,key,model,call):
+def run(factory,org,key,model,call,recovery=False):
     with factory() as s:
         sub,p,q=lock(s,org)
         prior=s.query(Attempt).filter_by(org=org,document=key).order_by(Attempt.id.desc()).first()
+        paid=s.query(Attempt).filter_by(org=org,document=key,state="used").first() is not None
+        if paid and not recovery:
+            raise HTTPException(409,"Zahtevek je že obračunan.")
         if prior and prior.state=="reserved":
             if prior.created>datetime.utcnow()-timedelta(minutes=20):
                 raise HTTPException(409,"Obdelava že poteka.")
             settle(s,prior,False)
-        if sub.status=="expired" or p.used>=q:
+        if sub.status=="expired" or (not paid and p.used>=q):
             s.commit()
             raise HTTPException(402,"AI krediti niso na voljo. Original je shranjen.")
-        p.used+=1
-        attempt=Attempt(org=org,document=key,end=p.end,state="reserved",model=model)
+        if not paid: p.used+=1
+        attempt=Attempt(org=org,document=key,end=p.end,state="recovering" if paid else "reserved",model=model)
         s.add(attempt)
         s.flush()
         aid=attempt.id
@@ -147,6 +150,8 @@ def run(factory,org,key,model,call):
 
 
 def settle(s,a,success):
+    if a.state=="recovering":
+        a.state="recovered" if success else "failed"
     if a.state=="reserved":
         a.state="used" if success else "failed"
         if not success:

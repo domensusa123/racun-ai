@@ -49,3 +49,26 @@ class SaaS(unittest.TestCase):
         with ThreadPoolExecutor(5) as pool:
             self.assertEqual(sum(pool.map(run,range(10))),1)
         self.assertEqual(self.api.get("/api/subscription",headers=h).json()["warning"],100)
+
+    @patch.dict(main.os.environ,TEST_BILLING="1",TEST_WEBHOOK_SECRET="x"*40,PLATFORM_TOKEN="y"*48)
+    def test_payments(self):
+        h=self.trial("pay")
+        event=dict(event="00000000000000001",action="PRO")
+        for expected in ("test","duplicate"):
+            self.assertTrue(self.api.post("/api/subscription/test",headers=h,json=event).json()[expected])
+        self.assertEqual(self.api.get("/api/platform",headers=h).status_code,403)
+        owner={"Authorization":"Bearer "+"y"*48}
+        data=self.api.get("/api/platform",headers=owner).json()
+        self.assertEqual(data["test_cents"],9990)
+        org=next(o["id"] for o in data["organizations"] if o["name"]=="pay")
+        self.assertTrue(self.api.put(f"/api/platform/{org}",headers=owner,json=dict(quota=42)).is_success)
+        raw=main.json.dumps(dict(event="00000000000000002",action="cancel",org=org)).encode()
+        ts=str(int(main.time.time()))
+        headers={"timestamp":ts,"signature":"bad"}
+        url="/api/test/webhook"
+        self.assertEqual(self.api.post(url,headers=headers,content=raw).status_code,401)
+        headers["signature"]=main.hmac.new(b"x"*40,ts.encode()+b"."+raw,main.hashlib.sha256).hexdigest()
+        for key in ("test","duplicate"):
+            self.assertTrue(self.api.post(url,headers=headers,content=raw).json()[key])
+        result=self.api.get("/api/subscription",headers=h).json()
+        self.assertEqual((result["status"],result["quota"]),("cancelled",42))

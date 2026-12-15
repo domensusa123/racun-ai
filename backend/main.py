@@ -35,7 +35,17 @@ engine = create_engine(DB_URL, pool_pre_ping=True)
 SessionLocal, Base = sessionmaker(engine), declarative_base()
 
 
-class User(Base):
+import tenancy
+tenancy.install(SessionLocal)
+
+
+class Organization(Base):
+    __tablename__ = "organizations"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), nullable=False)
+
+
+class User(tenancy.Scoped, Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True)
     email = Column(String, unique=True, index=True)
@@ -54,7 +64,7 @@ class User(Base):
     last_seen = Column(DateTime, nullable=True)
 
 
-class Invoice(Base):
+class Invoice(tenancy.Scoped, Base):
     __tablename__ = "invoices"
     id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
@@ -68,7 +78,7 @@ class Invoice(Base):
     ocr_lease = Column(DateTime, nullable=True)
 
 
-class Push(Base):                       # vsak poskus prenosa računa v Minimax
+class Push(tenancy.Scoped, Base):                       # vsak poskus prenosa računa v Minimax
     __tablename__ = "minimax_pushes"
     id = Column(Integer, primary_key=True)
     invoice_id = Column(Integer, index=True)
@@ -80,7 +90,7 @@ class Push(Base):                       # vsak poskus prenosa računa v Minimax
     created = Column(DateTime, default=datetime.utcnow)
 
 
-class ApiLog(Base):                     # beleženje vseh Minimax API klicev (brez gesel in vsebine prilog)
+class ApiLog(tenancy.Scoped, Base):                     # beleženje vseh Minimax API klicev (brez gesel in vsebine prilog)
     __tablename__ = "minimax_log"
     id = Column(Integer, primary_key=True)
     push_id, user_id = Column(Integer), Column(Integer)
@@ -90,31 +100,31 @@ class ApiLog(Base):                     # beleženje vseh Minimax API klicev (br
     created = Column(DateTime, default=datetime.utcnow)
 
 
-class DocHash(Base):                    # prepoznavanje že obdelanih dokumentov
+class DocHash(tenancy.Scoped, Base):                    # prepoznavanje že obdelanih dokumentov
     __tablename__ = "doc_hashes"
     id = Column(Integer, primary_key=True)
     user_id = Column(Integer, index=True)
     sha = Column(String, index=True)
     invoice_id = Column(Integer)
 
-class ClientCompany(Base):
+class ClientCompany(tenancy.Scoped, Base):
     __tablename__ = "clients"
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
-    tax = Column(String, nullable=False, unique=True)
+    tax = Column(String, nullable=False)
     registration = Column(String, default="")
     address = Column(String, default="")
     contact = Column(String, default="")
     minimax_org = Column(String, default="")
 
 
-class Assignment(Base):
+class Assignment(tenancy.Scoped, Base):
     __tablename__ = "client_assignments"
     user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
     client_id = Column(Integer, ForeignKey("clients.id"), primary_key=True)
 
 
-class Audit(Base):
+class Audit(tenancy.Scoped, Base):
     __tablename__ = "audit_logs"
     id = Column(Integer, primary_key=True)
     user_id = Column(Integer, index=True)
@@ -134,15 +144,24 @@ def migrate():
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
         Base.metadata.create_all(conn)
+        if not conn.execute(text("SELECT id FROM organizations WHERE id=1")).first():
+            conn.execute(text("INSERT INTO organizations(name) VALUES ('Obstoječa organizacija')"))
+        for model in (User, Invoice, ClientCompany, Assignment, DocHash, Audit, Push, ApiLog):
+            additions.setdefault(model.__tablename__, {})["org_id"] = "INTEGER DEFAULT 1 NOT NULL REFERENCES organizations(id)"
         for table, columns in additions.items():
             existing = {c['name'] for c in inspect(conn).get_columns(table)}
             for name, ddl in columns.items():
                 if name not in existing: conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_invoices_client_id ON invoices(client_id)"))
+        tenancy.constraints(conn)
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_clients_org_tax ON clients(org_id,tax)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_org_status ON invoices(org_id,status,created)"))
+        if conn.dialect.name=="postgresql":
+            conn.execute(text("ALTER TABLE clients DROP CONSTRAINT IF EXISTS clients_tax_key"))
     admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
     if admin_email:
         with SessionLocal() as dbs:
-            u = dbs.query(User).filter_by(email=admin_email).first()
+            u = dbs.query(User).filter_by(email=admin_email,org_id=1).first()
             if u and u.role not in ("admin","stranka"): u.role = "admin"; dbs.commit()
 
 migrate()
@@ -190,6 +209,7 @@ def authenticated_user(request:Request,authorization: str = Header(""), s=Depend
     u = s.get(User, uid)
     if not u or not u.active or u.session_version != claims.get("v", 0):
         raise HTTPException(401, "Neznan uporabnik.")
+    s.info["org"] = u.org_id
     if u.password_change:
         raise HTTPException(403,"Pred uporabo aplikacije zamenjaj začetno geslo.")
     if (u.role=="admin" and os.getenv("REQUIRE_ADMIN_2FA")=="1" and not u.totp_secret
@@ -199,6 +219,7 @@ def authenticated_user(request:Request,authorization: str = Header(""), s=Depend
 
 
 def me(request:Request,u=Depends(authenticated_user)):
+    if u.org_id!=1 and "minimax" in request.url.path: raise HTTPException(403,"Integracija ni omogočena.")
     if u.role=="stranka": raise HTTPException(403,"Za stranke je na voljo ločen portal.")
     if u.role in ("racunovodja","zaposleni"):
         method, path = request.method, request.url.path
@@ -293,6 +314,27 @@ def register_client(b: ClientRegistration, request: Request, s=Depends(db)):
     except IntegrityError:
         s.rollback()
         raise HTTPException(409, conflict) from None
+    return token(user)
+
+
+@app.post("/api/auth/trial",status_code=201)
+def trial(b:ClientRegistration,request:Request,s=Depends(db)):
+    throttle(request)
+    email=b.email.strip().lower()
+    if not b.company.strip() or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email):
+        raise HTTPException(400,"Preveri naziv in e-naslov.")
+    if email==os.getenv("ADMIN_EMAIL","").strip().lower():
+        raise HTTPException(409,"Registracija ni mogoča.")
+    org=Organization(name=b.company.strip())
+    try:
+        s.add(org)
+        s.flush()
+        user=User(email=email,pw=hpw(b.password),role="admin",org_id=org.id)
+        s.add(user)
+        s.commit()
+    except IntegrityError:
+        s.rollback()
+        raise HTTPException(409,"Registracija ni mogoča.") from None
     return token(user)
 
 
@@ -687,6 +729,7 @@ def portal_snapshot(response:Response,u=Depends(portal_me),s=Depends(db)):
 
 @app.post("/api/portal/upload")
 def portal_upload(response:Response,files:list[UploadFile]=File(...),u=Depends(portal_me),s=Depends(db)):
+    s.info["org"]=u.org_id
     c=portal_company(s,u)
     response.headers["Cache-Control"]="no-store"
     rows=accept_upload(files,c.id,True,u,s)
@@ -700,6 +743,7 @@ class InboxSend(BaseModel):
 
 @app.post("/api/portal/documents/{iid}/minimax")
 def portal_send(iid: int, b: InboxSend, u=Depends(portal_me), s=Depends(db)):
+    if u.org_id!=1: raise HTTPException(403,"Integracija ni omogočena.")
     write_lock(s)
     if engine.dialect.name == "sqlite":
         s.execute(text("UPDATE invoices SET revision = revision WHERE 0"))
@@ -772,6 +816,7 @@ def email_ingest(mailbox:str, response:Response, files:list[UploadFile]=File(...
         if not u or not u.active or u.role!="stranka": raise ValueError()
     except (ValueError,TypeError,KeyError,AttributeError):
         raise HTTPException(401,"Nedovoljen sprejem e-pošte.")
+    s.info["org"]=u.org_id
     c=portal_company(s,u)
     response.headers["Cache-Control"]="no-store"
     rows=accept_upload(files,c.id,True,u,s)
@@ -841,6 +886,7 @@ def process_queued_invoice():
         if updated != 1:
             return True
         i = s.get(Invoice,iid)
+        s.info["org"]=i.org_id
         u = s.get(User,i.user_id)
         permitted = bool(u and u.active and u.role in ("admin","racunovodja","zaposleni","stranka") and
             (i.client_id is None or shared(u) or i.client_id in allowed_ids(s,u)))
@@ -858,6 +904,7 @@ def process_queued_invoice():
             updated = s.query(Invoice).filter_by(id=iid,status="obdelava",ocr_lease=now).update(
                 {Invoice.data:d,Invoice.warnings:w,Invoice.status:state,Invoice.ocr_lease:None,Invoice.revision:Invoice.revision+1},synchronize_session=False)
             if updated:
+                s.info["org"]=i.org_id
                 u=s.get(User,i.user_id)
                 if u: audit(s,u,"ocr_uspel" if state=="pregled" else "ocr_napaka",i)
             s.commit()

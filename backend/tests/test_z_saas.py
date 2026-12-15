@@ -1,0 +1,31 @@
+import unittest
+from unittest.mock import patch
+from test_workflow import main, TestClient
+
+
+class SaaS(unittest.TestCase):
+    def setUp(self):
+        main._attempts.clear()
+        self.api = TestClient(main.app)
+
+    def trial(self, name):
+        response = self.api.post("/api/auth/trial",json=dict(company=name,email=name+"@example.test",password="test-only-demo"))
+        self.assertEqual(response.status_code,201,response.text)
+        return {"Authorization":"Bearer "+response.json()["token"]}
+
+    def test_isolation(self):
+        a,b = self.trial("alpha"),self.trial("beta")
+        client = self.api.post("/api/clients",headers=a,json=dict(name="Alpha",tax="87654321")).json()["id"]
+        self.assertEqual(self.api.get("/api/clients",headers=b).json(),[])
+        with main.SessionLocal() as s:
+            ua,ub = [s.query(main.User).filter_by(email=n+"@example.test").one() for n in ("alpha","beta")]
+            i = main.Invoice(org_id=ua.org_id,user_id=ua.id,client_id=client,file=b"%PDF-1.4",filename="a.pdf",mime="application/pdf")
+            s.add(i)
+            s.commit()
+            url=f"/api/invoices/{i.id}/document"
+            self.assertEqual(self.api.get(url,headers=a).status_code,200)
+            self.assertEqual(self.api.get(url,headers=b).status_code,404)
+            self.assertEqual(self.api.get("/api/invoices",headers=b).json(),[])
+            s.add(main.Assignment(org_id=ub.org_id,user_id=ub.id,client_id=client))
+            with self.assertRaises(main.IntegrityError):
+                s.commit()

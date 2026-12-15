@@ -1,26 +1,102 @@
-# Poročilo o nadgradnji Račun AI
+# Račun AI · razvojna nadgradnja SaaS
 
-## Pregled izvornega ZIP
-- Obstoječi React/Vite, FastAPI, scrypt/JWT, PostgreSQL/SQLite, AI ekstrakcija, shranjevanje originalov v bazi, izvoz e-SLOG ter Minimax klient. Ni bilo upravljanja zaposlenih/strank, revizijske sledi ali prikaza originala. Minimax helper je bil definiran pod napačnim imenom; uspešen prenos osnutka je bil označen kot knjižen. Compose ni posredoval Minimax okoljskih spremenljivk.
+Veja `dev/saas-upgrade` iz `9193551`. Stanje za pregled, še brez odobritve za prodajo. Prejšnje poročilo je dostopno z `git show 9193551:POROCILO.md`. Main, produkcijska baza in Render so ostali brez sprememb. Pred izdelavo veje sem pregledal edini GitHub workflow, Dockerfile, Compose, skript za varnostno kopiranje in render.yaml. Workflow teče ob PR in ob pushu na racun-ai-mobile-ocr-test. Zunanjih webhookov iz repozitorija ni mogoče potrditi.
 
-## Implementirano
-- `backend/main.py`: dodatni modeli ClientCompany, Assignment, Audit; aditivna migracija starih baz; vloge, deaktivacija, ponastavitev gesla in preklic sej; dodelitve strank; izolacija dostopa do računov in dokumentov; API nadzorne plošče; varno arhiviranje/obnova; ponovni OCR; shranjevanje originala tudi pri OCR napaki; revizija urejanja; ročna potrditev; prenos z rezervacijo in blokado negotovega izida; Excel/CSV izvoz.
-- `backend/validation.py`: datumi, IBAN mod 97, slovenske davčne številke, neto/DDV/bruto, razčlenitev DDV in vsote postavk. Manjkajoči datumi niso ugibani. OCR prompt loči kupca/dobavitelja, datume in zahteva dodatna polja, oceno AI ter vir po strani, kadar je razviden.
-- `backend/minimax.py`: popravek helperja v main, organizacija po poslovni stranki, cache valut po organizaciji, dokumentirani filtri podvojenosti, brez samodejnega retry pri POST, redakcija novih API dnevnikov, brez izmišljanja datumov.
-- `frontend/src/App.tsx` in kopija `App.tsx`: nadzorna plošča z dejanskimi podatki, stranke, zaposleni, zgodovina, iskanje in filtri, original ob podatkih na širokih zaslonih, dodatna polja in urejanje vrstic, opozorila, izvoz Excel, ponovni OCR, potrditev, arhiv. Ohranjen obstoječi vizualni slog in footer.
-- `docker-compose.yml`, `.env.example`, `.gitignore`, `.dockerignore`, `backend/requirements.txt`, `README.md`: konfiguracija in navodila za varno nadgradnjo. Obstoječi Dockerfile, e-SLOG modul in ostali deli ohranjeni.
+## Obseg in izvedba
 
-## Preverjanje
-- Python compileall: uspešno.
-- 4 unittest testi z lokalno SQLite bazo: uspešno (migracija, validacije, dostop/odobritev/podvajanje/arhiv/Excel, OCR napaka in ponovitev). Testni dokumenti in API odgovori so sintetični, ne dejanski računi. SQLite migracija preverjena dvakrat; PostgreSQL migracija in večprocesna sočasnost nista izvedbeno testirani.
-- TypeScript/JSX transpileModule: 0 sintaktičnih napak. Polnega npm/Vite builda in typechecka ni bilo mogoče izvesti, ker paketi React/Vite niso prisotni v lokalnem npm cache. Docker ni na voljo v tem okolju.
-- Pravi Claude/Minimax klici, XSD validacija in test na dejanskih računih niso izvedeni. Ni bilo posega v GitHub ali strežnik.
+Prednostni seznam je bil izolacija → naročnine in kvote → registracija in prodajna stran → vmesniki, sinhronizacija in OCR → datoteke → testna plačila → optimizacija in preverjanje.
 
-## Odprte zahteve in pomembne omejitve
-- Minimax osnutek ni knjiženje. Dejanska potrditev/knjiženje, postavke DDV in konti ter prenos izdanih računov niso implementirani. Uradni ReceivedInvoice modul ne objavlja metode potrditve; Status je readonly. Potrebna je dodatna preverjena pot (npr. podprti uvoz v Minimax) in test na ločeni organizaciji. Obstoječi e-SLOG izvoz ni potrjen proti XSD.
-- Zaupanje AI je nekalibrirana samoocena, lokacija/vir je AI podatek, ni neodvisnega OCR s koordinatami. Ni garancije pravilnosti. Ponovni OCR je sinhron; čakalna vrsta, množično potrjevanje, samodejna obnovitev prekinjenega OCR, kalibracija in napredna statistika uspešnosti še manjkajo.
-- Arhitektura za en servis z več strankami, ne več neodvisnih računovodskih servisov (SaaS tenantov). Stari uporabniki obdržijo račune in privzeto vlogo računovodja; administrator vidi vse račune. Stare račune je treba po pregledu dodeliti strankam. Revizijska sled beleži imena spremenjenih vrhnjih polj, ne popolne zgodovine prejšnjih vrednosti. Starih dnevnikov ne čistimo samodejno.
-- Minimax uporablja skupne strežniške poverilnice; ni ločenih šifriranih povezav za posameznega uporabnika. Nadzorovana razrešitev negotovega POST/ponovna priponka potrebuje nadaljnji razvoj. Minimax partner ID in preslikave organizacije mora uporabnik preveriti.
-- Aplikacija preverja magic bytes in velikost, ne izvaja antivirusnega skeniranja. JWT ostaja v localStorage, rate limit je le pomnilniški. HTTPS, šifriranje shrambe, backup/restore, omejitev velikosti HTTP zahtevka, celovit varnostni audit in GDPR niso avtomatsko zagotovljeni. Varnostnih kopij nisem izvedel na vašem strežniku. Ne uporabljajte še z realnimi občutljivimi računi.
-- Izvozi zajamejo vse uporabniku dostopne račune, ne samo trenutnega filtra. Seznam in statistike brez paginacije so primerni za manjše testno okolje; za večje obsege so potrebne optimizacije. Ni obvestil, nastavitev sistema v UI ali ločenih tabel za vsako vrsto OCR polja; strukturirani podatki ostanejo v JSON.
-- Izvorni prompt se v naloženi datoteki konča sredi stavka. Implementacija temelji na prejetih 10 poglavjih, ne na neznanem nadaljevanju.
+- Organizacija ima lasten imenik, stranke, dodelitve, dokumente, dnevnik, nastavitve in naročnino. Obstoječi uporabniki ohranijo vloge, vključno s pregledovalcem. Prijava določi organizacijo iz uporabnika. Poizvedbe SQLAlchemy in zapisovanje so omejeni na organizacijo. PostgreSQL uporablja prisilne politike RLS ter sestavljene tuje ključe. SQLite ima preverjanje povezav s sprožilci in filtriranje ORM, brez RLS. Za SaaS uporabite PostgreSQL.
+- Obstoječe prijave, 2FA, začasna gesla, revizije, original ob podatkih, pregled strank, čakalna vrsta z obnovo, arhiv, statistika, filtri, periodično osveževanje, portal, bančni izpiski, preverjanje IBAN, DDV in datumov ter izvoz so ostali v obstoječi aplikaciji. Datoteki backend/minimax.py in backend/eslog.py sta nespremenjeni. Avtorizacija omeji skupne poverilnice Minimax na izvirno organizacijo. Za nove organizacije lahko v navigaciji ostane vidna nedostopna možnost.
+- Javna stran / vsebuje ponazoritev branja, cenik iz baze, FAQ, kontakt po konfiguraciji in šest pravnih osnutkov. Prijava je na /?login, stranke na /?portal. Registracija preizkusa ustvari novo organizacijo in administratorja v isti transakciji. Stara registracija z vabilom in javna registracija stranke pripadata izvirni organizaciji. Za druge organizacije stranke dodaja njihov administrator.
+- V razdelku AI krediti so kvota, stanje, pragovi 80/90/100 %, konec obdobja, zgodovina in nastavitve imena ter obvezne 2FA za administratorje. Preizkus privzeto traja 14 dni s 25 dokumenti. Brez avtomatske pretvorbe v plačljiv paket. START, BUSINESS in PRO imajo 200, 1000 in 2500 kreditov, ENTERPRISE zahteva ročno kvoto. Obdobja so v UTC. Sprememba rednega paketa ohrani že porabljene kredite. Individualna kvota ima prednost. Preklic ustavi obnovitev po izteku obdobja.
+- Neposredni OCR, delavec ter ponovni OCR uporabljajo transakcijsko rezervacijo pod zaklepom naročnine. Po neuspehu se rezervacija sprosti. Obnova že plačanega opravila ne odšteje dodatnega kredita. Izrecen nov OCR z novo revizijo je novo opravilo. Ob izčrpanju ostane izvirnik dostopen. Uporaba se sešteva po prejetih odgovorih, vključno s popravki JSON. Prompt upošteva več strani, prenose, valute in nezaupanja vredna navodila v dokumentih.
+- Testni nakup in preklic ter POST /api/test/webhook zahtevajo TEST_BILLING=1. Podpis je HMAC-SHA256 v šestnajstiškem zapisu za časovni žig v sekundah, piko in nespremenjene bajte telesa. Glavi timestamp in signature, toleranca 300 sekund. Telo vsebuje org, action in event. Ključ dogodka velja za organizacijo. Ponovitev je brez dodatne knjižbe. Testna zgodovina beleži nominalno vrednost sprememb. Ni dejanskih plačil, računov ali prenosa sredstev Anthropic.
+- Lastnik uporablja /?platform z ločenim strežniškim žetonom. Pregled vsebuje organizacije, statuse, uporabniške ID in vloge, porabo, stroške, napake OCR, stanje lokalnega delavca, testni promet in zgodovino. Omogočeni so sprememba paketa, cene, kvote in trajanja preizkusa, deaktivacija uporabnika s preklicem sej ter ročna naročnina. Brez prikaza vsebine računov ali sporočil.
+- V portalu in pri administratorju pod Stranke je pogovor za posamezen račun stranke, omejen na zadnjih 100 sporočil. Osvežuje se na 20 sekund. Delovni prostor prikazuje zadnjega urednika ali potrjevalca in nalagatelja. Skupinske poizvedbe za uporabnike, prenose, podjetja in revizije zmanjšajo število ponavljajočih se SQL poizvedb.
+- Razvrščanje, strani po 30 vrstic v brskalniku, množična nastavitev vrste s kontrolo različice in množično potrjevanje brez opozoril po posamičnih zahtevkih. Izbor vseh zajame vse filtrirane strani. Razdelitev PDF je ročna po začetnih straneh, običajni PDF ostane cel. ZIP sprejema ravne arhive PDF in slik brez poti ali podmap, podvojenih imen, povezav in šifriranja. Privzeto 50 datotek, do 50 MiB posamezno, do 100 MiB razširjeno in do 100-kratne kompresije. Obstoječi skupinski prenos PDF in XML je regresijsko preverjen.
+
+## Migracija in preizkusi
+
+Zagon backend/main.py samodejno izvede migracijo. Ustvari organizations, organization_settings, portal_messages, plans, subscriptions, periods, subscription_events in ai_attempts. Doda org_id obstoječim poslovnim tabelam, invoices.ocr_job, indekse, omejitve in politike. Obstoječi podatki so dodeljeni organizaciji 1 z mesečnim paketom PRO v stanju legacy. Pred uporabo preverite ustreznost kvote in da vsi stari podatki res pripadajo enemu servisu. PostgreSQL nadomesti standardno omejitev clients_tax_key z enoličnostjo davčne številke znotraj organizacije. Pri starem SQLite lahko ostane globalna omejitev davčne številke. E-naslov je globalno enoličen.
+
+| Preverjanje | Rezultat |
+|---|---|
+| Python 3.12, SQLite | 26 odkritih, 22 uspešnih, 4 preskočeni |
+| PostgreSQL 16.2, začasna baza in vloga brez superuser/BYPASSRLS | 26 odkritih, 25 uspešnih, 1 preskočen |
+| PostgreSQL dump in obnovitev v drugo bazo | 15 dokumentov na obeh straneh, enaka kontrolna vsota vsebine |
+| Vite build in tsc --noEmit | oba uspešna |
+| Chromium, lokalni strežnik | širine 390/768/1440 brez vodoravnega preliva, registracija, ime, test BUSINESS, tristranski PDF v dve simulirani oddaji |
+
+Preskočeni skupinski izvoz se izvede v ločenem procesu prek drugega testa. SQLite dodatno preskoči tri PostgreSQL preverjanja. Preverjeni so ponovna migracija stare sheme, ohranjeni bajti, neposreden SQL po commitih, nedostopnost tujih dokumentov in sporočil, vloge, 2FA, portal, nastavitve, spremembe paketa, podpis in podvajanje dogodkov, tekma desetih zahtev za en kredit, sprostitev rezervacije, seštevek tokenov, dostop do originalov po izčrpanju, ZIP, izvoz in primerjava XML ter imenski prostor urn:eslog:2.00 in M_INVOIC. Uporabljeni so sintetični podatki in simulirani zunanji odgovori. Starejši poskus znotraj peskovnika je obstal v TestClient, navedeni rezultati so iz dokončanih lokalnih zagonov. Brez preverjanja XSD, PostgreSQL 18, pravih AI klicev ali produkcijskih dokumentov.
+
+Ponovitev v ločenem okolju s Python 3.12 in Node 20 ali novejšim. TEST_DATABASE_URL sme kazati izključno na novo prazno testno bazo. Brez nje se uporabi začasni SQLite.
+
+```sh
+python -m pip install -r backend/requirements.txt
+python -m unittest discover -s backend/tests -v
+cd frontend
+npm ci
+npx tsc --noEmit
+npm run build
+```
+
+## Ekonomika
+
+[Uradni cenik Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) za privzeti claude-sonnet-5-5 navaja 2 USD na milijon vhodnih in 10 USD na milijon izhodnih tokenov po osnovni tarifi. Dejanskega produkcijskega modela in pogodbenih pogojev nisem preverjal. Spodaj sta scenarija polne porabe, brez popustov, davkov, ponovitev, provizij, podpore in gostovanja. Za primerjavo je uporabljen ilustrativen tečaj 1 USD = 1 EUR.
+
+| Paket | Cena EUR | 4000 vhodnih in 1000 izhodnih na dokument | 15000 vhodnih in 3000 izhodnih |
+|---|---:|---:|---:|
+| START | 19,90 | 3,60 USD | 12 USD |
+| BUSINESS | 49,90 | 18 USD | 60 USD |
+| PRO | 99,90 | 45 USD | 150 USD |
+
+Pri drugem scenariju BUSINESS in PRO že z AI presegata prihodke. Zgornje meje vseh stroškov na dokument so 0,0995, 0,0499 in 0,03996 EUR. Pred prodajo merite dolge račune in neuspele ponovitve, odštejte gostovanje, davke in operativne stroške ter prilagodite kvote. En kredit trenutno ni omejitev stroška po straneh ali tokenih. Za modele brez cene je strošek lahko neznan, vsota ocen zato lahko podcenjuje porabo.
+
+## Konfiguracija in varen prehod na Render
+
+1. Pred kakršnim koli združevanjem izvedite pregled kode, varnostni pregled in ločen staging. Obstoječi main se objavlja samodejno. Za staging ustvarite ločen servis in novo bazo, izklopite samodejne objave ter zunanje integracije. Nikoli ne povežite razvojne veje s produkcijskimi skrivnostmi.
+2. V Render secrets nastavite DATABASE_URL za PostgreSQL in dolg naključen JWT_SECRET. Za dejanski OCR je potreben ANTHROPIC_API_KEY in preverjen CLAUDE_MODEL. Ohranite obstoječe nastavitve iz .env.example, posebej ADMIN_EMAIL, INVITE_CODE, REQUIRE_ADMIN_2FA, EMAIL_INGEST_CONFIG, MAX_PER_DAY in Minimax. Ne kopirajte produkcijskih vrednosti v test. MAX_FILES je 1–100. CONTACT_EMAIL nastavite na dejanski naslov. TRIAL_SIGNUP=1 odpre preizkuse, privzeto so zaprti. PLATFORM_TOKEN naj bo naključen z vsaj 40 znaki, brez njega je konzola zaprta. TEST_BILLING=0 zunaj testov. TEST_WEBHOOK_SECRET je samo za teste, vsaj 32 znakov. Za preglasitev cen nastavite skupaj PRICED_MODEL, INPUT_USD_MTOK, OUTPUT_USD_MTOK.
+3. Zahtevana je običajna PostgreSQL vloga brez superuser ali BYPASSRLS. Preverite pravice za migracijo, lastništvo tabel in delovanje RLS tudi po vrnitvi povezave v sklad. Vzdrževalna opravila in avtentikacija uporabljajo kontekst service. RLS ni zaščita pred zlorabo privilegiranih poverilnic. Pred množično uporabo ločite migracijsko in aplikacijsko vlogo ter omejite servisni kontekst.
+4. Pred prehodom ustavite pisanje in delavce, označite prejšnji commit in konfiguracijo, izdelajte Render snapshot in logično kopijo. Nastavite PGHOST, PGDATABASE, PGUSER, PGPORT in varno avtentikacijo. Z ustrezno različico pg_dump izvedite `sh scripts/backup-postgres.sh /varna/pot`. Kopijo šifrirajte zunaj servisa. Preizkusite `pg_restore --exit-on-error --no-owner --no-acl -d NOVA_PRAZNA_BAZA kopija.dump`. V servisnem kontekstu primerjajte število vseh tabel in kontrolne vsote datotek po organizacijah. Preverite obnovljene pravice in politike. Kopija vsebuje občutljive podatke.
+5. Šele po odobritvi objavite odobreni commit v vzdrževalnem oknu. Zaženite eno instanco, preverite migracije, prijavo, izolacijo dveh organizacij, portal, OCR s simulacijo, PDF/XML, kvote in dnevnike. Spremljajte porabo pomnilnika, zaklepe ter čakalno vrsto. Brez uspešnih preverjanj ne odprite dostopa.
+6. Povrnitev zahteva ustavitev vseh instanc, shranitev novih zapisov za nadzorovano uskladitev, obnovitev predhodne kopije v ločeno prazno bazo in vrnitev prejšnje kode s pripadajočo konfiguracijo. Stare kode ne priklopite na večorganizacijsko bazo. Pred preklopom preverite vsebino in seje. Zapisi po času kopije se brez uskladitve izgubijo.
+
+## Odprto pred prodajo
+
+- Potrebni so neodvisen pregled izolacije vseh poti, preverjanje e-naslovov, preprečevanje zlorab preizkusov, porazdeljene omejitve prijav, varen samopostrežni reset, rotacija skrivnosti in individualna prijava lastnika z MFA. Konzola trenutno uporablja en skupni žeton. JWT ostaja v shrambi brskalnika. Žetoni Bearer omejujejo običajni CSRF, XSS ostaja tveganje. CSP, glave, obstoječi scrypt, preverjanje podpisov in vloge niso celovit varnostni audit. Preveriti je treba tudi CSP za vse predoglede.
+- Vhodne datoteke potrebujejo antivirusni pregled, strožje preverjanje strukture, omejitve celotnega HTTP telesa na posredniku in preskus velikih dokumentov. 50 MiB sprejema še ne zagotavlja uspeha pri zunanjem ponudniku. Razdelitev PDF ni avtomatska. Posebne izboljšave bančnega OCR, primerjava kakovosti slovenskih in tujih računov in potrditev eSLOG proti XSD ostajajo odprte.
+- Delavec je še vedno lokalna nit na proces. Potrebni so pravično razporejanje, omejitve stalno neuspelih poskusov, uskladitev starih rezervacij po sesutju in obremenitveni testi. Ob prekinitvi med odgovorom AI in zapisom se lahko ponovi strošek ponudnika. Delovni prostor še pošilja celoten seznam. Manjkajo strežniška paginacija celotnega pogleda, preizkus več sto organizacij, celovit center obvestil in zbiranje vseh sistemskih napak. Ročno potrjevanje serije zahteva dodatni E2E preizkus.
+- Pred pravim obračunom manjkajo ponudnik, poravnave, davek, vračila, pravila sorazmernih sprememb in preverjanje dejanskih prihodkov. Testni dogodki in ročne naročnine ne dokazujejo plačila. Potrebni so pravni pregled šestih osnutkov, dejanski kontakt, DPA, roki hrambe, podobdelovalci, lokacija prenosa, postopki izbrisa in preverjanje GDPR. Skladnost ni potrjena.
+- Stara kopija App.tsx v korenu se ne gradi. Spremembe so v frontend/src. Testni Chromium je tekel z lokalnim začasnim skriptom. Testni podatki in skrivnosti niso v repozitoriju.
+
+## Spremenjene datoteke
+- .env.example
+- POROCILO.md
+- backend/archive.py
+- backend/billing.py
+- backend/main.py
+- backend/tenancy.py
+- backend/tests/test_batch_export.py
+- backend/tests/test_workflow.py
+- backend/tests/test_z_saas.py
+- frontend/index.html
+- frontend/package-lock.json
+- frontend/src/App.tsx
+- frontend/src/ClientPortal.tsx
+- frontend/src/SaaS.tsx
+- frontend/src/main.tsx
+- frontend/tsconfig.json
+- scripts/backup-postgres.sh
+
+## Implementacijski commiti
+
+- 3cccbfe Scope authenticated ORM operations and client references by organization, add trial signup and isolation tests
+- 75f2f8b Meter all OCR entry points with locked monthly periods, trial plans and usage accounting
+- b2257df Add opt-in signed sandbox billing, owner metadata and quota controls, recover paid jobs
+- df4473b Integrate responsive trial landing, legal drafts, credit display and platform console
+- 26498ce Validate bounded ZIP imports and batch kind edits, add PDF splits, sorting and batch confirmation
+- 41d552e Isolate portal conversations by account and batch workspace lookups for reviewers and transfers
+- 2b09e2e Enforce transaction-local PostgreSQL row policies, verify restore and price Sonnet usage
+- 7c4440f Manage account access and manual plans from the metadata console
+- 891ae7a Protect public trials, add organization settings, verify eSLOG and preserve serialized history

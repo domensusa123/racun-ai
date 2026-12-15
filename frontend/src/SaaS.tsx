@@ -91,7 +91,7 @@ export function Credits({token,admin}:{token:string,admin:boolean}){
 type Org={id:number,name:string,plan:string,users:number,status:string,errors:number,used:number,usd:number|null,quota:number|null}
 export function Platform(){
   const [token,key]=useState(""),[message,set]=useState("")
-  const [data,show]=useState<{organizations:Org[],events:{action:string,created:string}[],test_cents:number}>()
+  const [data,show]=useState<{worker:boolean,accounts:{id:number,role:string,org:number,active:boolean}[],organizations:Org[],events:{action:string,created:string}[],test_cents:number}>()
   const c=useCatalog()
   async function load(target="",body?:object){
     try{
@@ -105,11 +105,15 @@ export function Platform(){
     <h1 className="text-3xl font-bold">Račun AI · Upravljanje platforme</h1>
     <input className={field} type="password" placeholder="Ključ lastnika" value={token} onChange={e=>{key(e.target.value);show(undefined)}}/>
     <button className={button} onClick={()=>load()}>Prikaži pregled</button> {message}
-    {data&&<><h2>Testni promet · {eur(data.test_cents)}</h2>
+    {data&&<><h2>Testni promet · {eur(data.test_cents)} · OCR {data.worker?"deluje":"ni aktiven"}</h2>
     {data.organizations.map(o=><article key={o.id} className="border rounded-xl p-4">
       <b>{o.name} · {o.plan} · {o.status}</b>
       <p>Uporabniki {o.users} · Poraba {o.used} · Napake OCR {o.errors} · Ocena USD {o.usd??"—"}</p>
       <button className="underline" onClick={()=>{const q=prompt("Nova individualna kvota",String(o.quota??""));if(q)void load("/"+o.id,{quota:Number(q)})}}>Spremeni kvoto</button>
+      <select className={field} aria-label="Ročna sprememba naročnine" value="" onChange={e=>{
+        if(e.target.value&&confirm("Ročna sprememba brez plačila?"))void load("/subscriptions/"+o.id,{code:e.target.value})
+      }}><option value="">Upravljaj naročnino</option>{["START","BUSINESS","PRO","ENTERPRISE","cancel"].map(code=><option key={code} value={code}>{code==="cancel"?"Prekliči":code}</option>)}</select>
+      <details><summary>Uporabniški računi</summary>{data.accounts.filter(a=>a.org===o.id).map(a=><p key={a.id}>#{a.id} · {a.role} · <button className="underline" onClick={()=>{if(confirm("Spremeni dostop računa #"+a.id+"?"))void load("/accounts/"+a.id,{active:!a.active})}}>{a.active?"Deaktiviraj":"Aktiviraj"}</button></p>)}</details>
     </article>)}
     <h2 className="font-bold">Paketi · dokumenti, centi in dnevi preizkusa</h2>
     {c?.plans.map(p=><form key={p.code} className="grid gap-2 sm:grid-cols-5" onSubmit={e=>{e.preventDefault();void load("/"+p.code,Object.fromEntries(new FormData(e.currentTarget)))}}>

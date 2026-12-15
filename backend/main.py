@@ -338,6 +338,7 @@ def register_client(b: ClientRegistration, request: Request, s=Depends(db)):
 @app.post("/api/auth/trial",status_code=201)
 def trial(b:ClientRegistration,request:Request,s=Depends(db)):
     throttle(request)
+    if os.getenv("TRIAL_SIGNUP","1")!="1": raise HTTPException(403,"Preizkusi trenutno niso na voljo.")
     email=b.email.strip().lower()
     if not b.company.strip() or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email):
         raise HTTPException(400,"Preveri naziv in e-naslov.")
@@ -759,7 +760,7 @@ def portal_snapshot(response:Response,u=Depends(portal_me),s=Depends(db)):
         Push.invoice_id.in_([i.id for i in rows])
     ).order_by(Push.id).all():
         deliveries[iid] = "draft" if status == "ok" and kind != "nabiralnik" else status
-    return {"company":c.name,"connected":mm_ready(c),
+    return {"company":c.name,"connected":u.org_id==1 and mm_ready(c),
             "documents":[portal_row(i, deliveries.get(i.id)) for i in rows]}
 
 
@@ -1887,9 +1888,9 @@ async def webhook(request:Request,timestamp:int=Header(),signature:str=Header(),
 
 
 def owner(request:Request,authorization:str=Header("")):
-    throttle(request)
     secret=os.getenv("PLATFORM_TOKEN","")
     if len(secret)<40 or not hmac.compare_digest(authorization.encode(),("Bearer "+secret).encode()):
+        throttle(request)
         raise HTTPException(403)
 
 
@@ -1901,11 +1902,52 @@ def platform(s=Depends(db)):
     errors=dict(s.query(Invoice.org_id,func.count()).filter_by(status="ocr_napaka").group_by(Invoice.org_id))
     rows=s.query(Organization,B.Subscription,B.Period.used).join(B.Subscription,B.Subscription.org==Organization.id).outerjoin(
         B.Period,(B.Period.org==Organization.id)&(B.Period.end==B.Subscription.until)).all()
-    return {"organizations":[dict(id=o.id,name=o.name,users=users.get(o.id,0),plan=sub.plan,status=sub.status,
+    return {"worker":bool(_queue_thread and _queue_thread.is_alive()),
+            "accounts":[dict(id=i,org=o,role=r,active=a) for i,o,r,a in s.query(User.id,User.org_id,User.role,User.active)],
+            "organizations":[dict(id=o.id,name=o.name,users=users.get(o.id,0),plan=sub.plan,status=sub.status,
             quota=sub.custom,used=used or 0,errors=errors.get(o.id,0),calls=costs.get(o.id,(0,None))[0],
             usd=costs.get(o.id,(0,None))[1]) for o,sub,used in rows],
             "events":s.query(B.Change).order_by(B.Change.created.desc()).limit(100).all(),
             "test_cents":s.query(func.sum(B.Change.cents)).filter(B.Change.event.like("test-%")).scalar() or 0}
+
+
+class AccountState(BaseModel):
+    active:bool
+
+
+@app.put("/api/platform/accounts/{uid}",dependencies=[Depends(owner)])
+def account_state(uid:int,b:AccountState,s=Depends(db)):
+    user=s.query(User).filter_by(id=uid).with_for_update().first()
+    if not user: raise HTTPException(404)
+    if user.active!=b.active:
+        user.active=b.active
+        user.session_version+=1
+        s.add(billing.Change(event="admin-"+secrets.token_hex(16),org=user.org_id,
+                             action=f"Uporabnik {uid} · aktiven {b.active}"))
+        s.commit()
+    return {"ok":True}
+
+
+class ManualPlan(BaseModel):
+    code:str=Field(pattern="^(START|BUSINESS|PRO|ENTERPRISE|cancel)$")
+
+
+@app.put("/api/platform/subscriptions/{org}",dependencies=[Depends(owner)])
+def manual_plan(org:int,b:ManualPlan,s=Depends(db)):
+    if not s.get(Organization,org): raise HTTPException(404)
+    sub,_,_=billing.lock(s,org)
+    if b.code=="cancel":
+        sub.status="cancelled"
+    else:
+        if b.code=="ENTERPRISE" and sub.custom is None:
+            raise HTTPException(400,"Najprej vnesi individualno kvoto.")
+        if sub.status in ("expired","trial"):
+            sub.until=billing.next_month(datetime.utcnow())
+        sub.status="manual"
+        sub.plan=b.code
+    s.add(billing.Change(event="admin-"+secrets.token_hex(16),org=org,action="Ročno · "+b.code))
+    s.commit()
+    return {"ok":True}
 
 
 class Config(BaseModel):

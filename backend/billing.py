@@ -86,7 +86,7 @@ def lock(s,org):
     sub=s.query(Subscription).filter_by(org=org).with_for_update().populate_existing().one()
     now=datetime.utcnow()
     if sub.until<=now:
-        if sub.status in ("legacy","test"):
+        if sub.status in ("legacy","test","manual"):
             while sub.until<=now:
                 sub.until=next_month(sub.until)
         else:

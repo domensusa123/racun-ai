@@ -146,3 +146,17 @@ class SaaS(unittest.TestCase):
         with main.SessionLocal() as s:
             a=s.query(main.billing.Attempt).filter_by(org=org).one()
             self.assertEqual((a.inputs,a.outputs,a.usd),(4000,1000,0.018))
+
+    @patch.dict(main.os.environ,PLATFORM_TOKEN="w"*45)
+    def test_owner(self):
+        h=self.trial("control")
+        owner={"Authorization":"Bearer "+"w"*45}
+        account=self.api.get("/api/me",headers=h).json()["id"]
+        payload=self.api.get("/api/platform",headers=owner).json()
+        org=next(a["org"] for a in payload["accounts"] if a["id"]==account)
+        url="/api/platform/subscriptions/"+str(org)
+        self.assertTrue(self.api.put(url,headers=owner,json={"code":"BUSINESS"}).is_success)
+        self.assertEqual(self.api.get("/api/subscription",headers=h).json()["quota"],1000)
+        url="/api/platform/accounts/"+str(account)
+        self.assertTrue(self.api.put(url,headers=owner,json={"active":False}).is_success)
+        self.assertEqual(self.api.get("/api/me",headers=h).status_code,401)

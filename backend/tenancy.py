@@ -7,6 +7,12 @@ class Scoped:
 
 
 def install(factory):
+    @event.listens_for(factory, "after_begin")
+    def transaction_scope(session, transaction, connection):
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("SELECT set_config('racun.org', :scope, true)"),
+                               {"scope":str(session.info.get("org","service"))})
+
     @event.listens_for(factory, "do_orm_execute")
     def filter_rows(state):
         org = state.session.info.get("org")
@@ -48,3 +54,26 @@ def constraints(conn):
                 ALTER TABLE {table} ADD CONSTRAINT {name} FOREIGN KEY (org_id,{field})
                 REFERENCES {parent}(org_id,id);
                 EXCEPTION WHEN duplicate_object THEN NULL; END $$"""))
+
+
+def set_scope(session, org):
+    if not org or org < 1:
+        raise ValueError("Missing organization")
+    session.info["org"] = org
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT set_config('racun.org', :scope, true)"), {"scope":str(org)})
+
+
+def policies(conn, models):
+    if conn.dialect.name != "postgresql":
+        return
+    # Migration and internal jobs run in service context. Raw connections
+    # without a transaction-local scope see no rows under a regular role.
+    for model in models:
+        table=model.__tablename__
+        key="org_id" if issubclass(model,Scoped) else "id" if table=="organizations" else "org"
+        check=f"(current_setting('racun.org',true)='service' OR {key}::text=current_setting('racun.org',true))"
+        conn.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+        conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+        conn.execute(text(f"DROP POLICY IF EXISTS racun_org ON {table}"))
+        conn.execute(text(f"CREATE POLICY racun_org ON {table} USING {check} WITH CHECK {check}"))

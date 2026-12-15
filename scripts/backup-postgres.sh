@@ -9,7 +9,7 @@ mkdir -p "$dir"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 tmp=$(mktemp "$dir/.racun-ai-$stamp-XXXXXX")
 trap 'rm -f "$tmp"' EXIT HUP INT TERM
-pg_dump --format=custom --no-owner --no-acl --file="$tmp"
+PGOPTIONS="${PGOPTIONS:-} -c racun.org=service" pg_dump --enable-row-security --format=custom --no-owner --no-acl --file="$tmp"
 test -s "$tmp"
 pg_restore --list "$tmp" >/dev/null
 final="$dir/racun-ai-$stamp-$(basename "$tmp" | sed 's/.*-//').dump"

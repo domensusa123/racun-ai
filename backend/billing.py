@@ -143,8 +143,13 @@ def run(factory,org,key,model,call,recovery=False):
             lock(s,org)
             a=s.get(Attempt,aid)
             a.inputs,a.outputs=counts
+            if model=="claude-sonnet-5-5":
+                a.usd=(2*a.inputs+10*a.outputs)/1e6
             if os.getenv("PRICED_MODEL")==model:
-                a.usd=sum(n*float(os.environ[k]) for n,k in zip(counts,("INPUT_USD_MTOK","OUTPUT_USD_MTOK")))/1e6
+                try:
+                    a.usd=sum(n*float(os.environ[k]) for n,k in zip(counts,("INPUT_USD_MTOK","OUTPUT_USD_MTOK")))/1e6
+                except (KeyError,ValueError):
+                    a.usd=None
             settle(s,a,success)
             s.commit()
 

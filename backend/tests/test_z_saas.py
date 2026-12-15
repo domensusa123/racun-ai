@@ -113,3 +113,36 @@ class SaaS(unittest.TestCase):
         self.assertEqual(self.api.get("/api/messages/0",headers=hx).json()[0]["body"],"Hello")
         for h in (hy,b):
             self.assertEqual(self.api.get(url,headers=h).status_code,404)
+
+    def test_scoped_raw_sql(self):
+        if main.engine.dialect.name!="postgresql":self.skipTest("PostgreSQL RLS")
+        with main.SessionLocal() as s:
+            if s.execute(main.text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user")).scalar():
+                self.skipTest("Role bypasses RLS")
+            self.assertGreater(s.query(main.Organization).count(),1)
+            main.tenancy.set_scope(s,1)
+            for _ in range(2):
+                self.assertEqual(s.execute(main.text("SELECT count(*) FROM users WHERE org_id<>1")).scalar(),0)
+                s.commit()
+
+    def test_usage_and_limit(self):
+        from types import SimpleNamespace
+        h=self.trial("cost")
+        def result(value):
+            return SimpleNamespace(content=[SimpleNamespace(type="text",text=value)],
+                                   usage=SimpleNamespace(input_tokens=2000,output_tokens=500))
+        with main.SessionLocal() as s:
+            org=s.query(main.User).filter_by(email="cost@example.test").one().org_id
+            s.get(main.billing.Subscription,org).custom=1
+            s.commit()
+        with patch.object(main,"_ai_client") as fake,patch.object(main,"MODEL","claude-sonnet-5-5"):
+            fake.messages.create.side_effect=[result("bad"),result('{"vrsta_dokumenta":"dokument"}')]
+            for n in (1,2):
+                r=self.api.post("/api/invoices",headers=h,files={"files":("example.pdf",b"%PDF-test-cost"+bytes([n]))})
+                row=r.json()[0]
+                self.assertEqual(row["status"],"pregled" if n==1 else "ocr_napaka")
+                self.assertEqual(self.api.get(f"/api/invoices/{row['id']}/document",headers=h).status_code,200)
+            self.assertEqual(fake.messages.create.call_count,2)
+        with main.SessionLocal() as s:
+            a=s.query(main.billing.Attempt).filter_by(org=org).one()
+            self.assertEqual((a.inputs,a.outputs,a.usd),(4000,1000,0.018))

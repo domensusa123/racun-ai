@@ -1,3 +1,4 @@
+import {Code} from "./Recovery"
 import {Wordmark} from "./PortalLayout"
 import {useEffect,useState} from "react"
 
@@ -5,7 +6,7 @@ const button="inline-block rounded-xl px-5 py-3 bg-[#102c49] text-white font-sem
 const field="border border-slate-300 rounded-lg w-full px-3 py-3 bg-white text-slate-900"
 const eur=(n:number)=> (n/100).toLocaleString("sl-SI",{style:"currency",currency:"EUR"})
 type Plan={code:string,cents:number|null,days:number|null,quota:number|null}
-type Catalog={signup:boolean,plans:Plan[],test:boolean,contact:string}
+type Catalog={stripe:"off"|"test"|"live",signup:boolean,plans:Plan[],test:boolean,contact:string}
 function useCatalog(){
   const [catalog,set]=useState<Catalog>()
   useEffect(()=>{fetch("/api/plans").then(r=>r.json()).then(set).catch(()=>set(undefined))},[])
@@ -57,14 +58,15 @@ export function Landing(){
       {trial&&<p>{trial.days} dni · {trial.quota} dokumentov · brez kartice</p>}
       <input className={field} name="company" required maxLength={200} aria-label="Podjetje" placeholder="Naziv podjetja"/>
       <input className={field} type="email" name="email" required aria-label="E-naslov" placeholder="Službeni e-naslov"/>
-      <input className={field} type="password" name="password" required minLength={10} maxLength={256} aria-label="Geslo" placeholder="Geslo (vsaj 10 znakov)"/>
+      <input className={field} type="password" name="password" required minLength={12} maxLength={256} aria-label="Geslo" placeholder="Geslo (vsaj 12 znakov)"/>
+      {c?.signup&&<Code purpose="trial"/>}
       <button className={button} disabled={!c?.signup}>{c?.signup?"Začni preizkus":"Registracija trenutno ni odprta"}</button><p role="alert">{err}</p></form>
     </section>
     <footer className="py-8 border-t"><b>Pravni osnutki za pregled pred komercialno uporabo</b>{legal.map(([t,d])=><details key={t} className="py-2"><summary className="cursor-pointer">{t}</summary>{d}</details>)}<p className="mt-6">Program je v lasti družbe Računovodski servis Domen © 2026</p></footer>
     </main></div>
 }
 
-type Sub={plan:string,status:string,used:number,quota:number,remaining:number,until:string,warning:number,history:{action:string,cents:number,created:string}[]}
+type Sub={managed:boolean,payments?:{live:boolean,date:string,cents:number,plan:string}[],plan:string,status:string,used:number,quota:number,remaining:number,until:string,warning:number,history:{action:string,cents:number,created:string}[]}
 export function Credits({token,admin}:{token:string,admin:boolean}){
   const c=useCatalog()
   const [s,set]=useState<Sub>(),[error,fail]=useState("")
@@ -85,15 +87,28 @@ export function Credits({token,admin}:{token:string,admin:boolean}){
       const r=await fetch("/api/subscription/test",{method:"POST",headers,body:JSON.stringify({action,event:crypto.randomUUID()})})
       if(r.ok)await refresh();else fail("Sprememba ni uspela.")
     }}>{action==="cancel"?"Prekliči":action}</button>)}</div>}
+    {admin&&c&&c.stripe!=="off"&&<section className="space-y-3">
+      <b>{c.stripe==="test"?"Stripe TEST · brez pravega plačila":"Stripe · mesečna naročnina"}</b>
+      <div className="flex flex-wrap gap-2">
+      {c.plans.filter(p=>s.managed?p.code==="START":["START","BUSINESS","PRO"].includes(p.code)).map(p=>
+        <button key={p.code} className={button} onClick={async()=>{
+          const r=await fetch("/api/stripe/checkout",{method:"POST",headers,body:JSON.stringify({code:p.code})})
+          const j=await r.json()
+          if(r.ok)location.assign(j.url)
+          else fail(j.detail||"Plačilna stran ni dosegljiva.")
+        }}>{s.managed?"Upravljanje in preklic":p.code+" · "+eur(p.cents||0)}</button>)}
+      </div>
+    </section>}
+    {admin&&s.payments?.map(p=><p key={p.date+p.cents}>{p.live?"Plačilo":"Stripe TEST"} · {p.date.slice(0,10)} · {p.plan} · {eur(p.cents)}</p>)}
     {admin&&<Settings token={token}/>}
     {admin&&s.history.map((h,i)=><p key={i}>{h.created.slice(0,10)} · {h.action} {h.cents!=null&&" · test "+eur(h.cents)}</p>)}{error}
   </details>
 }
 
-type Org={id:number,name:string,plan:string,users:number,status:string,errors:number,used:number,usd:number|null,quota:number|null}
+type Org={revenue:number,expenses:number,incomplete:boolean,blocked:boolean,id:number,name:string,plan:string,users:number,status:string,errors:number,used:number,usd:number|null,quota:number|null}
 export function Platform(){
   const [token,key]=useState(""),[message,set]=useState("")
-  const [data,show]=useState<{worker:boolean,accounts:{id:number,role:string,org:number,active:boolean}[],organizations:Org[],events:{action:string,created:string}[],test_cents:number}>()
+  const [data,show]=useState<{errors:{status:number,time:string,route:string}[],month:string,rate:number,revenue:number,worker:boolean,accounts:{id:number,role:string,org:number,active:boolean}[],organizations:Org[],events:{action:string,created:string}[],test_cents:number}>()
   const c=useCatalog()
   async function load(target="",body?:object){
     try{
@@ -105,18 +120,42 @@ export function Platform(){
   }
   return <main className="p-6 max-w-5xl mx-auto space-y-5 bg-white text-slate-900">
     <h1 className="text-3xl font-bold">Račun AI · Upravljanje platforme</h1>
+    {localStorage.getItem("tok")&&<button className={button} onClick={()=>key(localStorage.getItem("tok")||"")}>Uporabi mojo prijavo z 2FA</button>}
     <input className={field} type="password" placeholder="Ključ lastnika" value={token} onChange={e=>{key(e.target.value);show(undefined)}}/>
     <button className={button} onClick={()=>load()}>Prikaži pregled</button> {message}
     {data&&<><h2>Testni promet · {eur(data.test_cents)} · OCR {data.worker?"deluje":"ni aktiven"}</h2>
+    <details><summary>Napake 5xx trenutnega procesa · {data.errors.length}</summary>
+      {data.errors.map((e,i)=><p key={i}>{e.time} UTC · {e.status} · {e.route}</p>)}
+    </details>
+    <p>{data.month} · Plačani računi {eur(data.revenue)} · 1 USD = {data.rate} EUR</p>
+    <p className="text-sm">Ocena preostanka odšteje AI in vnesene stroške. Preverite tečaj, davke, provizije in morebitna vračila.</p>
+    {c&&c.stripe!=="off"&&<form className="space-y-2" onSubmit={e=>{
+      e.preventDefault()
+      void load("/stripe/promotion",Object.fromEntries(new FormData(e.currentTarget)))
+    }}>
+      <h2>Popust za prvi mesec · Stripe {c.stripe}</h2>
+      <input className={field} name="code" pattern="[A-Z0-9]{4,24}" placeholder="Promocijska koda" required/>
+      <input className={field} name="percent" type="number" min={1} max={100} required placeholder="Odstotek popusta"/>
+      <input className={field} name="uses" type="number" min={1} max={10000} required placeholder="Število unovčitev"/>
+      <button className={button}>Ustvari kodo</button>
+    </form>}
     {data.organizations.map(o=><article key={o.id} className="border rounded-xl p-4">
       <b>{o.name} · {o.plan} · {o.status}</b>
       <p>Uporabniki {o.users} · Poraba {o.used} · Napake OCR {o.errors} · Ocena USD {o.usd??"—"}</p>
+      <p>Prejemki {eur(o.revenue)} · Stroški poslovanja {eur(o.expenses)} · Razlika {o.incomplete?"nepopolni podatki":eur(o.revenue-o.expenses-100*(o.usd||0)*data.rate)}</p>
+      <div className="flex gap-4 flex-wrap py-3">
+        <button className="underline" onClick={()=>{if(confirm("Spremeni dostop za "+o.name+"? Vse seje bodo preklicane."))void load("/controls/"+o.id,{blocked:!o.blocked,event:crypto.randomUUID()})}}>{o.blocked?"Odblokiraj":"Blokiraj"}</button>
+        <button className="underline" onClick={()=>{const n=prompt("Dodaj kredite do konca obdobja");if(n)void load("/controls/"+o.id,{extra:Number(n),event:crypto.randomUUID()})}}>Dodaj kredite</button>
+        <button className="underline" onClick={()=>{const n=prompt("Mesečni stroški brez AI v centih",String(o.expenses));if(n)void load("/controls/"+o.id,{monthly_cost:Number(n),event:crypto.randomUUID()})}}>Stroški</button>
+      </div>
       <button className="underline" onClick={()=>{const q=prompt("Nova individualna kvota",String(o.quota??""));if(q)void load("/"+o.id,{quota:Number(q)})}}>Spremeni kvoto</button>
       <select className={field} aria-label="Ročna sprememba naročnine" value="" onChange={e=>{
         if(e.target.value&&confirm("Ročna sprememba brez plačila?"))void load("/subscriptions/"+o.id,{code:e.target.value})
       }}><option value="">Upravljaj naročnino</option>{["START","BUSINESS","PRO","ENTERPRISE","cancel"].map(code=><option key={code} value={code}>{code==="cancel"?"Prekliči":code}</option>)}</select>
       <details><summary>Uporabniški računi</summary>{data.accounts.filter(a=>a.org===o.id).map(a=><p key={a.id}>#{a.id} · {a.role} · <button className="underline" onClick={()=>{if(confirm("Spremeni dostop računa #"+a.id+"?"))void load("/accounts/"+a.id,{active:!a.active})}}>{a.active?"Deaktiviraj":"Aktiviraj"}</button></p>)}</details>
     </article>)}
+    <h2 className="font-bold">Izračun rentabilnosti pri polni porabi</h2>
+    <Economics plans={c?.plans||[]} rate={data.rate}/>
     <h2 className="font-bold">Paketi · dokumenti, centi in dnevi preizkusa</h2>
     {c?.plans.map(p=><form key={p.code} className="grid gap-2 sm:grid-cols-5" onSubmit={e=>{e.preventDefault();void load("/"+p.code,Object.fromEntries(new FormData(e.currentTarget)))}}>
       {p.code}<input className={field} required type="number" name="quota" defaultValue={p.quota??0}/>
@@ -187,4 +226,20 @@ function Settings({token}:{token:string}){
     <label className="block"><input type="checkbox" checked={prefs.require_2fa} onChange={e=>set({...prefs,require_2fa:e.target.checked})}/> Obvezna dvostopenjska prijava za administratorje</label>
     <button className={button}>Shrani nastavitve</button> {msg}
   </form>
+}
+
+function Economics({plans,rate}:{plans:Plan[],rate:number}){
+  const [values,set]=useState([4000,1000,1,0,2,10])
+  const [input,output,calls,fixed,priceIn,priceOut]=values
+  const cost=(input*priceIn+output*priceOut)*calls*rate/1000000
+  return <section className="space-y-3">
+    <p>Scenarij za Claude Sonnet 5.5. Vpišite dejansko porabo in cene.</p>
+    <div className="grid gap-3 sm:grid-cols-3">
+      {["Vhodni tokeni na klic","Izhodni tokeni na klic","Klici na dokument","Drugi stroški v EUR","USD na milijon vhodnih","USD na milijon izhodnih"].map((label,i)=><label key={label}>{label}<input type="number" min={0} step="any" className={field} value={values[i]} onChange={e=>set(values.map((x,j)=>i===j?Math.max(0,+e.target.value):x))}/></label>)}
+    </div>
+    {plans.filter(p=>p.cents&&p.quota).map(p=>{
+      const ai=cost*p.quota!,rest=p.cents!/100-ai-fixed
+      return <p key={p.code} className={rest<0?"text-red-700":"text-teal-800"}>{p.code} · AI {eur(ai*100)} · Ostane {eur(rest*100)} · Meja pokritja {cost?Math.max(0,Math.floor((p.cents!/100-fixed)/cost)):"—"} dokumentov</p>
+    })}
+  </section>
 }

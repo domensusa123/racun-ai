@@ -1,3 +1,4 @@
+import {Work} from "./Work"
 import {Credits,Landing,Inbox} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { inp, btnP, btnS, card } from "./uiStyles";
@@ -245,14 +246,16 @@ export default function App() {
   const saveOwnName = async () => { if (!ownName.trim() || savingName) return; setSavingName(true);setMsg("");try { const p = await (await jpost("/me/name",{display_name:ownName},"PUT")).json();setProfile(p);setOwnName("");await load(); } catch(e:any) {setMsg(e.message);} finally {setSavingName(false);} };
   useEffect(() => {
     if(!tok || busy)return;
-    let cancelled=false,running=false;
+    let cancelled=false,running=false,version="";
     const refresh=async()=>{
       if(cancelled || running || document.visibilityState!=="visible")return;
       running=true; const generation=++syncGeneration.current;
       try {
-        const path=`/workspace?view=${tab}${tab==="audit"&&auditActor?`&actor_id=${encodeURIComponent(auditActor)}`:""}`;
+        const path=`/workspace?since=${version}&view=${tab}${tab==="audit"&&auditActor?`&actor_id=${encodeURIComponent(auditActor)}`:""}`;
         const w=await (await api(path,{cache:"no-store"})).json();
         if(cancelled || generation!==syncGeneration.current)return;
+        version=w.version||""
+        if(w.unchanged){setSyncTime(new Date().toLocaleTimeString("sl-SI"));setSyncError(false);return}
         setProfile(w.profile);setClients(w.clients);setList(w.invoices);setSel(old=>old&&!w.invoices.some((i:Inv)=>i.id===old.id)?null:old);setOverview(w.overview);setTeam(w.team||[]);setDbType(w.database_type||"");
         if(w.events)setEvents(w.events);
         if(w.minimax)setDash((old:any)=>({st:old?.st||{povezano:false,sporocilo:"Preverjanje povezave…"},...w.minimax}));
@@ -526,6 +529,7 @@ export default function App() {
             {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
             <div className="flex flex-wrap gap-2">
               <button type="submit" className={btnP}>{challenge?"Spremeni geslo in nadaljuj":"Prijava"}</button>
+              <a className={btnS} href="/?recover">Pozabljeno geslo</a>
               {challenge&&<button type="button" className={btnS} onClick={()=>{setChallenge("");setNewPassword("");setMsg("");}}>Nazaj na prijavo</button>}
             </div>
           </form>
@@ -676,6 +680,7 @@ export default function App() {
           </div>
         </div>
         <Credits key={tok} token={tok} admin={admin}/>
+        <Work key={"work-"+tok} token={tok} companies={clients} docs={list} admin={admin}/>
         {tab==="clients"&&admin&&<Inbox key={"inbox-"+tok} token={tok} accounts={employees}/> }
         {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
         {tab === "dashboard" && <section className="space-y-5">
@@ -817,7 +822,11 @@ export default function App() {
                   const {PDFDocument}=await import("pdf-lib")
                   const source=await PDFDocument.load(await f.arrayBuffer())
                   const total=source.getPageCount()
-                  const cuts=prompt("PDF ima "+total+" strani. Vnesi začetne strani računov po prvem, ločene z vejico (npr. 3,5).")
+                  const body=new FormData()
+                  body.append("file",f)
+                  let pagesFound:number[]=[]
+                  try{pagesFound=(await (await api("/scan/pdf",{method:"POST",body})).json()).pages}catch{/* manual fallback */}
+                  const cuts=prompt("PDF ima "+total+" strani. Preveri predlagane začetne strani drugih računov ali vpiši svoje (npr. 3,5).",pagesFound.join(","))
                   if(!cuts)return
                   const pages=[1,...cuts.split(",").map(Number),total+1]
                   if(pages.length>MAX_BATCH+1||pages.some((p,i)=>!Number.isInteger(p)||(i>0&&p<=pages[i-1])))throw Error("Neveljavne meje računov.")
@@ -855,6 +864,9 @@ export default function App() {
           </section>
 
           <div className={`${card} p-4 grid sm:grid-cols-3 gap-3`}><input className={inp} aria-label="Išči račune" placeholder="Išči račun, kupca, dobavitelja" value={search} onChange={e=>setSearch(e.target.value)}/><select className={inp} value={clientId} onChange={e=>setClientId(e.target.value)}><option value="">Vse stranke / samodejni predlog</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select className={inp} value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">Vsi statusi</option>{Array.from(new Set(list.map(i=>i.stanje))).map(x=><option key={x}>{x}</option>)}</select><input className={inp} type="month" value={month} onChange={e=>setMonth(e.target.value)}/><select className={inp} value={employeeFilter} onChange={e=>setEmployeeFilter(e.target.value)}><option value="">Vsi zaposleni</option>{team.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select><select aria-label="Vrsta računa" className={inp} value={kindFilter} onChange={e=>setKindFilter(e.target.value)}><option value="">Vse vrste računov</option><option value="prejeti">Prejeti</option><option value="izdani">Izdani</option><option value="dokument">Drugi dokumenti</option><option value="bancni_izpisek">Bančni izpiski</option><option value="neznano">Nejasna vrsta</option><option value="neznan">Nerazvrščeni</option></select><button className={btnS} onClick={downloadCsv}>Izvoz Excel (.xlsx)</button></div>
+          <nav className="flex flex-wrap gap-2" aria-label="Kategorije dokumentov">
+            {[["","Vsi"],["prejeti","Prejeti računi"],["izdani","Izdani računi"],["bancni_izpisek","Bančni izpiski"],["dokument","Drugi dokumenti"],["neznan","Neopredeljeni računi"],["neznano","Neznana vrsta"]].map(([value,label])=><button key={value} className={value===kindFilter?btnP:btnS} onClick={()=>{setKindFilter(value);setPage(0)}}>{label}</button>)}
+          </nav>
           <div className="grid items-start gap-6 lg:grid-cols-[16rem_1fr]">
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -958,7 +970,7 @@ export default function App() {
                 {documentKind==="racun"&&<div className="grid gap-4 sm:grid-cols-2">
                   {FIELDS.map(([p, l]) => (
                     <div key={p}><label className={lbl}>{l}</label>
-                      <input className={inp} value={String(get(d, p))} disabled={locked||busy} onChange={e => {setDirty(true);setPrev(null);setSel({ ...sel, data: set(sel.data, p, e.target.value) });}} />{d.ocr_polja?.[p]&&<p className="text-xs text-slate-500">AI ocena: {d.ocr_polja[p].zaupanje} · stran {d.ocr_polja[p].stran||"?"}{d.ocr_polja[p].izvor && <span className="block break-words">Vir po oceni AI: {String(d.ocr_polja[p].izvor)}</span>}</p>}</div>))}
+                      <input className={inp+(["nizko","low","srednje"].includes(d.ocr_polja?.[p]?.zaupanje)?" ring-2 ring-amber-400":"")} value={String(get(d, p))} disabled={locked||busy} onChange={e => {setDirty(true);setPrev(null);setSel({ ...sel, data: set(sel.data, p, e.target.value) });}} />{d.ocr_polja?.[p]&&<p className="text-xs text-slate-500">AI ocena: {d.ocr_polja[p].zaupanje} · stran {d.ocr_polja[p].stran||"?"}{d.ocr_polja[p].izvor && <span className="block break-words">Vir po oceni AI: {String(d.ocr_polja[p].izvor)}</span>}</p>}</div>))}
                 </div>}
                 </div>
                 {documentKind==="racun"&&<>

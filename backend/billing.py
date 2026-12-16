@@ -97,7 +97,9 @@ def lock(s,org):
         s.add(period)
         s.flush()
     quota=sub.custom if sub.custom is not None else s.get(Plan,sub.plan).quota
-    return sub,period,quota if quota is not None else 0
+    from payments import Extra
+    extra=s.get(Extra,(org,period.end))
+    return sub,period,(quota or 0)+(extra.count if extra else 0)
 
 
 def snapshot(s,org):
@@ -106,7 +108,7 @@ def snapshot(s,org):
               remaining=max(0,q-p.used) if sub.status!="expired" else 0,
               warning=max([n for n in (80,90,100) if p.used*100>=q*n],default=0),
               history=[dict(action=c.action,created=c.created,cents=c.cents) for c in
-                       s.query(Change).filter_by(org=org).order_by(Change.created.desc()).limit(50)])
+                       s.query(Change).filter_by(org=org).filter(~Change.event.like("operator-%")).order_by(Change.created.desc()).limit(50)])
     s.commit()
     return data
 
@@ -114,6 +116,8 @@ def snapshot(s,org):
 def run(factory,org,key,model,call,recovery=False):
     with factory() as s:
         sub,p,q=lock(s,org)
+        from payments import Merchant
+        if getattr(s.get(Merchant,org),"blocked",False):raise HTTPException(403)
         prior=s.query(Attempt).filter_by(org=org,document=key).order_by(Attempt.id.desc()).first()
         paid=s.query(Attempt).filter_by(org=org,document=key,state="used").first() is not None
         if paid and not recovery:

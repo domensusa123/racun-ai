@@ -7,10 +7,15 @@ class SaaS(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(main.os.environ,TRIAL_SIGNUP="1"))
         main._attempts.clear()
+        with main.SessionLocal() as s:
+            s.query(main.verification.Bucket).delete()
+            s.commit()
         self.api = TestClient(main.app)
 
     def trial(self, name):
-        response = self.api.post("/api/auth/trial",json=dict(company=name,email=name+"@example.test",password="test-only-demo"))
+        with main.SessionLocal() as s:
+            code=main.verification.issue(s,name+"@example.test","trial")
+        response = self.api.post("/api/auth/trial",json=dict(verification=code,company=name,email=name+"@example.test",password="test-only-demo"))
         self.assertEqual(response.status_code,201,response.text)
         return {"Authorization":"Bearer "+response.json()["token"]}
 
@@ -171,3 +176,155 @@ class SaaS(unittest.TestCase):
         self.assertTrue(self.api.put("/api/settings",headers=a,json=change).is_success)
         self.assertEqual(self.api.get("/api/settings",headers=a).json(),change)
         self.assertEqual(self.api.get("/api/settings",headers=b).json()["name"],"right")
+
+    @patch.object(main.verification,"ready",return_value=True)
+    @patch.object(main.verification,"deliver")
+    def test_mail(self,send,ready):
+        email="verified@example.test"
+        payload=dict(email=email,company="Demo",password="test-only-code1")
+        self.assertEqual(self.api.post("/api/auth/trial",json=payload).status_code,422)
+        for purpose,url in [("trial","trial"),("reset","recover")]:
+            self.assertTrue(self.api.post("/api/auth/code",json=dict(email=email,purpose=purpose)).is_success)
+            payload["verification"]=send.call_args.args[2]
+            response=self.api.post("/api/auth/"+url,json=payload)
+            self.assertTrue(response.is_success,response.text)
+            if purpose=="trial": headers={"Authorization":"Bearer "+response.json()["token"]}
+            self.assertEqual(self.api.post("/api/auth/"+url,json=payload).status_code,400)
+        self.assertEqual(self.api.get("/api/me",headers=headers).status_code,401)
+
+    def test_scans(self):
+        import scan,io
+        from PIL import Image,ImageDraw
+        self.assertEqual(scan.boundaries(["Račun št. 123","Račun št. 123","Invoice No. A-88","Terms"]),[3])
+        self.assertTrue(any("Nizko" in x for x in main.document_warnings({"ocr_polja":{"sklic":{"zaupanje":"nizko"}}})))
+        image=Image.new("RGB",(500,700),"black")
+        ImageDraw.Draw(image).polygon([(50,60),(450,25),(420,650),(60,620)],"white")
+        stream=io.BytesIO()
+        image.save(stream,"JPEG")
+        h=self.trial("scan")
+        r=self.api.post("/api/scan/photo",files={"file":("a.jpg",stream.getvalue())},headers=h)
+        self.assertEqual(r.status_code,200,r.text[:60] if not r.is_success else "")
+        self.assertLess(Image.open(io.BytesIO(r.content)).width,500)
+
+    def test_portal_archive(self):
+        self.trial("archiveportal")
+        with main.SessionLocal() as s:
+            org=s.query(main.User).filter_by(email="archiveportal@example.test").one().org_id
+            c=main.ClientCompany(org_id=org,name="A",tax="4000")
+            x,y=[main.User(org_id=org,role="stranka",email=n+"@example.test") for n in ("archive1","archive2")]
+            s.add_all([c,x,y])
+            s.flush()
+            ids=[]
+            for user in (x,y):
+                s.add(main.Assignment(org_id=org,user_id=user.id,client_id=c.id))
+                i=main.Invoice(org_id=org,user_id=user.id,client_id=c.id,status="pregled",filename="a.pdf",
+                    data={"vrsta_dokumenta":"dokument"},mime="application/pdf",file=b"%PDF-1.4 test")
+                s.add(i)
+                s.flush()
+                ids.append(i.id)
+            s.commit()
+            h={"Authorization":"Bearer "+main.token(x)["token"]}
+        snapshot=self.api.get("/api/portal",headers=h).json()
+        self.assertEqual(snapshot["months"][0]["total"],1)
+        self.assertEqual(snapshot["count"],1)
+        for selection,status in [([ids[0]],200),(ids,404)]:
+            r=self.api.post("/api/portal/export-batch",json={"ids":selection},headers=h)
+            self.assertEqual(r.status_code,status)
+
+    def test_work(self):
+        admin=self.trial("board")
+        other=self.trial("otherboard")
+        with main.SessionLocal() as s:
+            org=s.query(main.User).filter_by(email="board@example.test").one().org_id
+            c=main.ClientCompany(org_id=org,name="Board",tax="5678912")
+            x,y=[main.User(org_id=org,role="stranka",email=n+"@example.test") for n in ("board1","board2")]
+            s.add_all([c,x,y])
+            s.flush()
+            for u in (x,y):s.add(main.Assignment(org_id=org,user_id=u.id,client_id=c.id))
+            i=main.Invoice(org_id=org,user_id=x.id,client_id=c.id,filename="abc.pdf")
+            s.add(i)
+            s.commit()
+            hx,hy=[{"Authorization":"Bearer "+main.token(u)["token"]} for u in (x,y)]
+            b=dict(recipient=x.id,company=c.id,invoice=i.id,body="Review",kind="revision",due="2027-01-03")
+        resp=self.api.post("/api/work",headers=admin,json=b)
+        self.assertEqual(resp.status_code,201,resp.text)
+        url="/api/work/"+str(resp.json()["id"])
+        for h in (hy,other):
+            self.assertEqual(self.api.get("/api/work",headers=h).json()["items"],[])
+            self.assertEqual(self.api.put(url,headers=h).status_code,404)
+        self.assertTrue(self.api.put(url,headers=hx).is_success)
+        b["kind"]="comment"
+        self.assertEqual(self.api.post("/api/work",headers=hx,json=b).status_code,201)
+        self.assertEqual(self.api.post("/api/work",headers=hy,json=b).status_code,403)
+        self.assertEqual(self.api.get("/api/branding",headers=hx).json()["name"],"board")
+        self.assertEqual(self.api.put("/api/branding",headers=hx,files={"file":("a.png",b"bad")}).status_code,403)
+
+    @patch.dict(main.os.environ,STRIPE_SECRET="sk_test_synthetic",STRIPE_WEBHOOK_SECRET="whsec_synthetic",APP_ORIGIN="https://example.test",PLATFORM_TOKEN="T"*48)
+    @patch.object(main.payments.httpx,"post")
+    def test_stripe(self,post):
+        h=self.trial("store")
+        owner={"Authorization":"Bearer "+"T"*48}
+        post.return_value.json.return_value={"url":"https://checkout.stripe.com/c/test"}
+        r=self.api.post("/api/stripe/checkout",headers=h,json={"code":"BUSINESS"})
+        self.assertEqual(r.status_code,200,r.text)
+        data=post.call_args.kwargs["data"]
+        self.assertEqual(data["line_items[0][price_data][unit_amount]"],"4990")
+        meta={k:data[f"subscription_data[metadata][{k}]"] for k in ("org","order","plan")}
+        ts=int(main.time.time())
+        obj=dict(id="invoice1",amount_paid=4990,currency="eur",customer="cus_1",status="paid",subscription="s1",subscription_details=dict(metadata=meta),
+                 status_transitions=dict(paid_at=ts),lines=dict(data=[dict(period=dict(end=ts+2500000))]))
+        raw=main.json.dumps(dict(type="invoice.paid",id="evt1",data=dict(object=obj),livemode=False)).encode()
+        digest=main.hmac.new(b"whsec_synthetic",str(ts).encode()+b"."+raw,main.hashlib.sha256).hexdigest()
+        url="/api/stripe/events"
+        self.assertEqual(self.api.post(url,content=raw).status_code,400)
+        for k in ("ok","duplicate"):
+            self.assertTrue(self.api.post(url,content=raw,headers={"stripe-signature":f"t={ts},v1={digest}"}).json()[k])
+        info=self.api.get("/api/subscription",headers=h).json()
+        self.assertEqual(len(info["payments"]),1)
+        self.assertEqual(info["quota"],1000)
+        self.assertEqual(self.api.get("/api/platform",headers=owner).json()["revenue"],0)
+        path="/api/platform/controls/"+meta["org"]
+        for _ in range(2):
+            self.assertTrue(self.api.put(path,headers=owner,json=dict(event="A"*24,extra=50)).is_success)
+        self.assertEqual(self.api.get("/api/subscription",headers=h).json()["quota"],1050)
+        self.assertTrue(self.api.put(path,headers=owner,json=dict(event="B"*24,blocked=True)).is_success)
+        self.assertEqual(self.api.get("/api/me",headers=h).status_code,401)
+
+    def test_workspace_version(self):
+        h=self.trial("workspaceversion")
+        info=self.api.get("/api/workspace",headers=h).json()
+        path="/api/workspace?since="+info["version"]
+        self.assertTrue(self.api.get(path,headers=h).json()["unchanged"])
+        r=self.api.post("/api/clients",headers=h,json=dict(name="Shop",tax="49001122"))
+        self.assertTrue(r.is_success,r.text)
+        self.assertNotEqual(info["version"],self.api.get(path,headers=h).json()["version"])
+
+    def test_owner_requires_second_factor(self):
+        with main.SessionLocal() as s:
+            user=main.User(email="trusted@example.test",role="admin",org_id=1)
+            s.add(user)
+            s.flush()
+            uid=user.id
+            s.commit()
+            h={"Authorization":"Bearer "+main.token(user)["token"]}
+            with patch.dict(main.os.environ,PLATFORM_OWNER_ID=str(uid)):
+                self.assertEqual(self.api.get("/api/platform",headers=h).status_code,403)
+                user.totp_secret="test-enrollment"
+                user.session_version+=1
+                s.commit()
+                self.assertEqual(self.api.get("/api/platform",headers=h).status_code,403)
+                h={"Authorization":"Bearer "+main.token(user)["token"]}
+                result=self.api.get("/api/platform",headers=h)
+                self.assertTrue(result.is_success)
+                self.assertNotIn("trusted@example.test",result.text)
+
+    @patch.object(main.verification,"ready",return_value=True)
+    @patch.object(main.verification,"deliver")
+    def test_trial_alias_and_purpose(self,send,ready):
+        self.trial("alias")
+        email="alias+again@example.test"
+        payload=dict(email=email,password="synthetic-code-1",company="Alias")
+        self.api.post("/api/auth/code",json=dict(email=email,purpose="trial"))
+        payload["verification"]=send.call_args.args[2]
+        self.assertEqual(self.api.post("/api/auth/register-client",json=payload).status_code,400)
+        self.assertEqual(self.api.post("/api/auth/trial",json=payload).status_code,409)

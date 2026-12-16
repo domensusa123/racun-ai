@@ -230,3 +230,31 @@ class SaaS(unittest.TestCase):
         for selection,status in [([ids[0]],200),(ids,404)]:
             r=self.api.post("/api/portal/export-batch",json={"ids":selection},headers=h)
             self.assertEqual(r.status_code,status)
+
+    def test_work(self):
+        admin=self.trial("board")
+        other=self.trial("otherboard")
+        with main.SessionLocal() as s:
+            org=s.query(main.User).filter_by(email="board@example.test").one().org_id
+            c=main.ClientCompany(org_id=org,name="Board",tax="5678912")
+            x,y=[main.User(org_id=org,role="stranka",email=n+"@example.test") for n in ("board1","board2")]
+            s.add_all([c,x,y])
+            s.flush()
+            for u in (x,y):s.add(main.Assignment(org_id=org,user_id=u.id,client_id=c.id))
+            i=main.Invoice(org_id=org,user_id=x.id,client_id=c.id,filename="abc.pdf")
+            s.add(i)
+            s.commit()
+            hx,hy=[{"Authorization":"Bearer "+main.token(u)["token"]} for u in (x,y)]
+            b=dict(recipient=x.id,company=c.id,invoice=i.id,body="Review",kind="revision",due="2027-01-03")
+        resp=self.api.post("/api/work",headers=admin,json=b)
+        self.assertEqual(resp.status_code,201,resp.text)
+        url="/api/work/"+str(resp.json()["id"])
+        for h in (hy,other):
+            self.assertEqual(self.api.get("/api/work",headers=h).json()["items"],[])
+            self.assertEqual(self.api.put(url,headers=h).status_code,404)
+        self.assertTrue(self.api.put(url,headers=hx).is_success)
+        b["kind"]="comment"
+        self.assertEqual(self.api.post("/api/work",headers=hx,json=b).status_code,201)
+        self.assertEqual(self.api.post("/api/work",headers=hy,json=b).status_code,403)
+        self.assertEqual(self.api.get("/api/branding",headers=hx).json()["name"],"board")
+        self.assertEqual(self.api.put("/api/branding",headers=hx,files={"file":("a.png",b"bad")}).status_code,403)

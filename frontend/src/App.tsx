@@ -1,3 +1,4 @@
+import {Work} from "./Work"
 import {Credits,Landing,Inbox} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { inp, btnP, btnS, card } from "./uiStyles";
@@ -677,6 +678,7 @@ export default function App() {
           </div>
         </div>
         <Credits key={tok} token={tok} admin={admin}/>
+        <Work key={"work-"+tok} token={tok} companies={clients} docs={list} admin={admin}/>
         {tab==="clients"&&admin&&<Inbox key={"inbox-"+tok} token={tok} accounts={employees}/> }
         {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
         {tab === "dashboard" && <section className="space-y-5">

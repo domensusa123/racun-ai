@@ -155,6 +155,26 @@ class Message(tenancy.Scoped, Base):
     created=Column(DateTime,default=datetime.utcnow)
 
 
+class Work(tenancy.Scoped, Base):
+    __tablename__="work_items"
+    id=Column(Integer,primary_key=True)
+    company=Column(Integer,ForeignKey("clients.id"),nullable=False,index=True)
+    invoice=Column(Integer,ForeignKey("invoices.id",ondelete="CASCADE"),index=True)
+    recipient=Column(Integer,ForeignKey("users.id"),nullable=False,index=True)
+    sender=Column(Integer,ForeignKey("users.id"),nullable=False)
+    kind=Column(String,nullable=False)
+    body=Column(Text,nullable=False)
+    due=Column(String)
+    done=Column(Boolean,nullable=False,default=False)
+    created=Column(DateTime,default=datetime.utcnow)
+
+
+class Branding(tenancy.Scoped, Base):
+    __tablename__="branding"
+    org_id=Column(Integer,ForeignKey("organizations.id"),primary_key=True)
+    logo=Column(LargeBinary,nullable=False)
+
+
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
     additions = {"users": {"password_change": "BOOLEAN DEFAULT FALSE NOT NULL",
@@ -184,7 +204,7 @@ def migrate():
         if conn.dialect.name=="postgresql":
             conn.execute(text("ALTER TABLE clients DROP CONSTRAINT IF EXISTS clients_tax_key"))
         tenancy.policies(conn,(Organization,User,ClientCompany,Invoice,Push,ApiLog,DocHash,
-            Assignment,Audit,Message,OrgSettings,billing.Subscription,billing.Period,billing.Change,billing.Attempt))
+            Assignment,Audit,Message,OrgSettings,Work,Branding,billing.Subscription,billing.Period,billing.Change,billing.Attempt))
     admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
     if admin_email:
         with SessionLocal() as dbs:
@@ -842,7 +862,7 @@ def portal_snapshot(response:Response,u=Depends(portal_me),s=Depends(db),month:s
         Push.invoice_id.in_([i.id for i in rows])
     ).order_by(Push.id).all():
         deliveries[iid] = "draft" if status == "ok" and kind != "nabiralnik" else status
-    return {"months":months,"count":query.count(),"company":c.name,"connected":u.org_id==1 and mm_ready(c),
+    return {"company_id":c.id,"account_id":u.id,"months":months,"count":query.count(),"company":c.name,"connected":u.org_id==1 and mm_ready(c),
             "documents":[portal_row(i, deliveries.get(i.id)) for i in rows]}
 
 
@@ -1158,6 +1178,7 @@ def delete_documents(documents: list[DeleteDocument], u=Depends(me), s=Depends(d
     transfers.delete(synchronize_session=False)
     s.query(DocHash).filter(DocHash.invoice_id.in_(ids)).delete(synchronize_session=False)
     s.query(Audit).filter(Audit.invoice_id.in_(ids)).delete(synchronize_session=False)
+    s.query(Work).filter(Work.invoice.in_(ids)).delete(synchronize_session=False)
     s.query(Invoice).filter(Invoice.id.in_(ids)).delete(synchronize_session=False)
     audit(s, u, "trajni_izbris", details={"stevilo": len(ids)})
     s.commit()
@@ -1969,6 +1990,119 @@ def send_message(uid:int,b:MessageBody,u=Depends(authenticated_user),s=Depends(d
     if not b.body.strip(): raise HTTPException(400)
     s.add(Message(account=uid,client_id=cid,sender=u.id,body=b.body.strip()))
     audit(s,u,"sporocilo",details={"account":uid})
+    s.commit()
+    return {"ok":True}
+
+
+class WorkRequest(BaseModel):
+    company:int
+    recipient:int
+    invoice:int|None=None
+    kind:str=Field(pattern="^(task|missing|revision|comment)$")
+    body:str=Field(min_length=1,max_length=1500)
+    due:str|None=None
+
+
+def work_access(s,u):
+    q=s.query(Work)
+    if u.role=="admin": return q
+    q=q.filter(Work.company.in_(allowed_ids(s,u)))
+    if u.role=="stranka":
+        return q.filter(Work.recipient==u.id,Work.kind!="task",
+            or_(Work.invoice==None,Work.invoice.in_(s.query(Invoice.id).filter_by(user_id=u.id))))
+    if u.role=="racunovodja":
+        return q.filter(or_(Work.kind!="task",Work.recipient==u.id))
+    return q.filter(Work.recipient==u.id,Work.kind=="task")
+
+
+@app.get("/api/work")
+def agenda(u=Depends(authenticated_user),s=Depends(db)):
+    q=work_access(s,u)
+    now=datetime.utcnow()
+    rows=q.order_by(Work.done,Work.id.desc()).limit(250).all()
+    result={"open":q.filter_by(done=False).count(),"items":[dict(id=x.id,body=x.body,due=x.due,
+        company=x.company,recipient=x.recipient,invoice=x.invoice,kind=x.kind,done=x.done,
+        created=x.created,mine=x.sender==u.id) for x in rows]}
+    if u.role=="admin":
+        assignments={}
+        for uid,cid in s.query(Assignment.user_id,Assignment.client_id):
+            assignments.setdefault(uid,[]).append(cid)
+        result["team"]=[dict(id=i,name=n or email,clients=assignments.get(i,[]),role=role)
+            for i,n,email,role in s.query(User.id,User.display_name,User.email,User.role).filter_by(active=True)]
+        result["performance"]=[dict(user=uid,action=a,total=count,documents=distinct)
+            for uid,a,count,distinct in s.query(Audit.user_id,Audit.action,func.count(),func.count(func.distinct(Audit.invoice_id))).filter(
+                Audit.created>=now-timedelta(days=30),Audit.action.in_(("nalozen","urejen","potrjen","naloga_zakljucena"))).group_by(Audit.user_id,Audit.action)]
+    return result
+
+
+@app.post("/api/work",status_code=201)
+def create_work(b:WorkRequest,u=Depends(authenticated_user),s=Depends(db)):
+    if b.due:
+        try: datetime.strptime(b.due,"%Y-%m-%d")
+        except ValueError: raise HTTPException(400,"Neveljaven rok.") from None
+    if not b.body.strip(): raise HTTPException(400)
+    can_client(s,u,b.company)
+    target=s.get(User,b.recipient)
+    if not target or not target.active: raise HTTPException(404)
+    if b.kind=="task":
+        require(u)
+        if target.role=="stranka":raise HTTPException(403)
+        if target.role!="admin" and b.company not in allowed_ids(s,target): raise HTTPException(403)
+    else:
+        if u.role=="stranka":
+            if b.kind!="comment" or u.id!=target.id: raise HTTPException(403)
+        else:
+            require(u,"racunovodja")
+        if thread_access(s,u,target.id)!=b.company: raise HTTPException(404)
+    if b.invoice is not None:
+        i=own(s,u,b.invoice)
+        if i.client_id!=b.company or (b.kind!="task" and i.user_id!=target.id):
+            raise HTTPException(404)
+    elif b.kind in ("revision","comment"):
+        raise HTTPException(400,"Izberite dokument.")
+    row=Work(company=b.company,invoice=b.invoice,recipient=b.recipient,sender=u.id,
+             body=b.body.strip(),kind=b.kind,due=b.due or None)
+    s.add(row)
+    s.flush()
+    audit(s,u,"naloga_dodana",details={"id":row.id})
+    s.commit()
+    return {"id":row.id}
+
+
+@app.put("/api/work/{wid}")
+def finish_work(wid:int,u=Depends(authenticated_user),s=Depends(db)):
+    item=work_access(s,u).filter(Work.id==wid).with_for_update().first()
+    if not item:raise HTTPException(404)
+    if not item.done:
+        item.done=True
+        audit(s,u,"naloga_zakljucena",details={"id":wid})
+        s.commit()
+    return {"ok":True}
+
+
+@app.get("/api/branding")
+def branding(u=Depends(authenticated_user),s=Depends(db)):
+    row=s.get(Branding,u.org_id)
+    return {"name":s.get(Organization,u.org_id).name,
+            "logo":"data:image/png;base64,"+base64.b64encode(row.logo).decode() if row else None}
+
+
+@app.put("/api/branding")
+def set_logo(file:UploadFile=File(...),u=Depends(me),s=Depends(db)):
+    from PIL import Image,ImageOps
+    require(u)
+    data=file.file.read(2*1024*1024+1)
+    if len(data)>2*1024*1024: raise HTTPException(413)
+    try:
+        with Image.open(io.BytesIO(data),formats=["JPEG","PNG","WEBP"]) as src:
+            if src.width*src.height>5000000:raise ValueError()
+            src.thumbnail((400,140))
+            buf=io.BytesIO()
+            ImageOps.exif_transpose(src).convert("RGBA").save(buf,format="PNG")
+    except (ValueError,OSError,Image.DecompressionBombError):
+        raise HTTPException(400,"Neveljaven logotip.") from None
+    s.merge(Branding(org_id=u.org_id,logo=buf.getvalue()))
+    audit(s,u,"logotip")
     s.commit()
     return {"ok":True}
 

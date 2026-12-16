@@ -1,3 +1,4 @@
+import {Work} from "./Work"
 import {Camera} from "./Camera"
 import {Inbox} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
@@ -6,7 +7,7 @@ import {Wordmark,PortalHeader,Summary,UploadMark} from "./PortalLayout"
 import { inp as field, btnP as button, btnS, card } from "./uiStyles";
 
 type PortalDocument = {id:number; filename:string; created:string; kind:string|null; status:string; delivery:string|null};
-type Snapshot = {months?:{month:string,total:number}[];count?:number;company:string; connected:boolean; pending?:boolean; documents:PortalDocument[]};
+type Snapshot = {account_id?:number;company_id?:number;months?:{month:string,total:number}[];count?:number;company:string; connected:boolean; pending?:boolean; documents:PortalDocument[]};
 const labels: Record<string,string> = {
   racun:"Račun", dokument:"Dokument", bancni_izpisek:"Bančni izpisek",
   neznano:"Vrsta potrebuje pregled", ocr_caka:"Čaka na obdelavo",
@@ -37,6 +38,7 @@ export default function ClientPortal() {
   const [busy,setBusy] = useState(false);
   const [month,setMonth] = useState("");
   const [page,setPage]=useState(0)
+  const [focus,discuss]=useState<number>()
   const [selected,choose]=useState<number[]>([])
   const path="/portal?month="+encodeURIComponent(month)+"&page="+page
   const [kind,setKind] = useState("");
@@ -137,6 +139,7 @@ export default function ClientPortal() {
           action={<a className="portal-cta" href="#nalaganje">+ Naloži dokumente</a>}
           stats={[["Prikazani dokumenti",docs.length],["V obdelavi",docs.filter(d=>["ocr_caka","obdelava"].includes(d.status)).length],
             ["Za pregled",docs.filter(d=>d.status==="pregled").length],["Potrjeni",docs.filter(d=>d.status==="potrjen").length]]}/>
+        <Work key={String(focus)+"-"+token} token={token} account={snapshot.account_id} company={snapshot.company_id} docs={docs} focus={focus}/>
         <div className="grid lg:grid-cols-2 gap-5">
         <section id="nalaganje" className={`${card} space-y-4 p-5`}>
           <h2 className="text-lg font-semibold">Naloži dokumente</h2>
@@ -201,6 +204,7 @@ export default function ClientPortal() {
               <input aria-label={"Izberi "+doc.filename} type="checkbox" disabled={!doc.kind||doc.status==="arhiviran"} checked={selected.includes(doc.id)} onChange={e=>choose(e.target.checked?[...selected,doc.id]:selected.filter(i=>i!==doc.id))}/>
               <div className="flex-1 min-w-40"><p className="break-all font-medium">{doc.filename}</p><p className="text-sm text-slate-600 dark:text-slate-300">{doc.kind&&labels[doc.kind]}</p><time className="text-xs text-slate-500" dateTime={doc.created+"Z"}>{new Date(doc.created+"Z").toLocaleString("sl-SI",{timeZone:"Europe/Ljubljana"})}</time></div>
               <span className={`text-xs font-semibold px-3 py-1.5 rounded-full ${["error","ocr_napaka"].includes(docStatus(doc))?"bg-rose-50 text-rose-800":["ok","potrjen"].includes(docStatus(doc))?"bg-lime-100 text-lime-900":"bg-teal-50 text-teal-800"}`}>{labels[docStatus(doc)]||"Naloženo"}</span>
+              <button className={btnS} onClick={()=>{discuss(doc.id);document.getElementById("obvestila")?.scrollIntoView()}}>Pogovor</button>
               {doc.kind && doc.kind !== "neznano" && <button className={btnS} disabled={busy} onClick={()=>void action(async()=>{
                 const result = await fetch(`/api/portal/documents/${doc.id}/export`,{headers:{Authorization:`Bearer ${token}`}});
                 if (!result.ok) throw new Error((await result.json()).detail || "Izvoz ni uspel.");

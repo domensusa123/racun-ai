@@ -1,3 +1,4 @@
+import {Credits,Landing,Inbox} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { inp, btnP, btnS, card } from "./uiStyles";
 import { useCallback, useEffect, useState, useRef } from "react";
@@ -13,7 +14,7 @@ type UploadItem = {
   saved?: Inv;
 };
 
-type Inv = { id: number; revision: number; client_id: number | null; user_id: number; user_name?: string; created: string; mime: string; filename: string; status: string; stanje: string; vrsta: string; data: any; warnings: string[]; napaka?: string | null; minimax_id?: string | null; suggested_client?: {id:number;name:string;tax:string;kind:string}|null };
+type Inv = { id: number; revision: number; client_id: number | null; user_id: number; user_name?: string; reviewer?: string; created: string; mime: string; filename: string; status: string; stanje: string; vrsta: string; data: any; warnings: string[]; napaka?: string | null; minimax_id?: string | null; suggested_client?: {id:number;name:string;tax:string;kind:string}|null };
 
 const ICON: Record<string, string> = {
   upload: "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242M12 12v9m4-4-4-4-4 4",
@@ -166,6 +167,7 @@ export default function App() {
   const [exportResult, setExportResult] = useState<{id: number | null; href?: string; filename?: string; message?: string; error?: boolean} | null>(null);
   const exportUrl = exportResult?.href;
   useEffect(() => () => { if (exportUrl) URL.revokeObjectURL(exportUrl); }, [exportUrl]);
+  const [page,setPage]=useState(0), [order,setOrder]=useState("latest");
   const [bulkKind, setBulkKind] = useState("");
   const [list, setList] = useState<Inv[]>([]);
   const [sel, setSel] = useState<Inv | null>(null);
@@ -496,15 +498,16 @@ export default function App() {
     <AccountSecurity token={tok} onToken={next=>{localStorage.setItem("tok",next);setTok(next);}} onClose={()=>setSecurity(false)}/>
   </main>;
 
+  if (!tok && !new URLSearchParams(location.search).has("login")) return <Landing />
   if (!tok) return (
     <div className="min-h-screen flex flex-col">
       <div className="flex-1 grid md:grid-cols-2">
         <aside className="hidden md:flex flex-col justify-between bg-gradient-to-br from-blue-700 via-blue-700 to-indigo-800 p-12 text-white">
           <div className="flex items-center gap-2.5"><div className="grid h-9 w-9 place-items-center rounded-xl bg-white/15"><Ico n="file" /></div><span className="text-lg font-bold tracking-tight">Račun AI</span></div>
           <div className="space-y-6">
-            <h2 className="text-4xl font-bold leading-tight tracking-tight">Računi v Minimaxu,<br />brez ročnega vnosa.</h2>
+            <h2 className="text-4xl font-bold leading-tight tracking-tight">Računi na enem mestu,<br />brez ročnega vnosa.</h2>
             <ul className="space-y-3 text-blue-100">
-              {["Samodejno branje PDF računov in fotografij", "Preverjanje zneskov, DDV in davčne številke", "Prenos v Minimax po vaši potrditvi"].map(t => (
+              {["Samodejno branje PDF računov in fotografij", "Preverjanje zneskov, DDV in davčne številke", "Izvoz PDF in eSLOG XML"].map(t => (
                 <li key={t} className="flex items-center gap-3"><span className="grid h-6 w-6 place-items-center rounded-full bg-white/15"><Ico n="check" c="w-3.5 h-3.5" /></span>{t}</li>))}
             </ul>
           </div>
@@ -565,6 +568,9 @@ export default function App() {
   const stale = !!(sel && latest && (latest.revision>sel.revision || (latest.revision===sel.revision && latest.stanje!==sel.stanje)));
   const locked = stale || !canEdit || ["Osnutek v Minimaxu","V nabiralniku Minimax","Preveri prenos","Arhiviran","V obdelavi","Čaka na OCR"].includes(sel?.stanje || "");
   const filtered = list.filter(i => (!kindFilter || i.vrsta===kindFilter) && (!clientId || String(i.client_id)===clientId) && (!statusFilter || i.stanje===statusFilter) && (!month || i.created.startsWith(month)) && (!employeeFilter || String(i.user_id)===employeeFilter) && (!search || [i.filename,get(i.data,"dobavitelj.naziv"),get(i.data,"kupec.naziv"),get(i.data,"stevilka_racuna")].join(" ").toLowerCase().includes(search.toLowerCase())));
+  if(order==="name")filtered.sort((a,b)=>a.filename.localeCompare(b.filename,"sl"));
+  if(order==="old")filtered.reverse();
+  const lastPage=Math.max(0,Math.ceil(filtered.length/30)-1), currentPage=Math.min(page,lastPage);
   const selectedDocuments = filtered.filter(invoice => checked.has(invoice.id));
   const allVisibleChecked = filtered.length > 0 && selectedDocuments.length === filtered.length;
   const toggleVisibleDocuments = () => {
@@ -676,6 +682,8 @@ export default function App() {
         {([["dashboard","Domov","chart"],["racuni","Računi","file"],["clients","Stranke","file"],["audit","Zgodovina","refresh"]] as const).filter(([t])=>!scanner || t==="racuni").map(([t,l,ic])=><button key={t} onClick={()=>setTab(t)} aria-current={tab===t?"page":undefined} className={`flex flex-col items-center gap-1 py-2 text-xs rounded-lg ${tab===t?"text-blue-700 bg-blue-50 dark:bg-slate-800":"text-slate-500"}`}><Ico n={ic}/>{l}</button>)}
       </nav>
       <main className="mx-auto w-full max-w-screen-2xl flex-1 space-y-5 px-4 py-5 pb-28 lg:pb-5 xl:px-6">
+        <Credits key={tok} token={tok} admin={admin}/>
+        {tab==="clients"&&admin&&<Inbox key={tok} token={tok} accounts={employees}/> }
         {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
         <div className="text-xs text-slate-500 flex flex-wrap gap-3 items-center"><span className={syncError?"text-red-600":"text-emerald-600"}>{syncError?"Sinhronizacija ni uspela – ponovni poskus samodejno":syncTime?`● Sinhronizirano ob ${syncTime}`:"Povezovanje…"}</span><span>{profile?.shared_access?"Skupno delovno okolje":"Dodeljeni in lastni računi"} · osvežitev vsakih 10 s</span>{admin&&dbType==="sqlite"&&<span className="text-amber-600">SQLite: preveri trajno shranjevanje na Renderju.</span>}</div>
 
@@ -689,7 +697,7 @@ export default function App() {
             <div className={`${card} p-5`}><h2 className="font-semibold mb-5">Računi po mesecih</h2><div className="flex gap-2 items-end h-36">{Object.entries(overview?.months||{}).sort().slice(-6).map(([m,n])=><div key={m} className="flex-1 min-w-0 flex flex-col items-center justify-end h-full gap-1"><span className="text-xs">{String(n)}</span><div className="w-full max-w-10 bg-green-500 rounded-t" style={{height:`${100*Number(n)/Math.max(1,...Object.values(overview?.months||{}).map(Number))}%`}}/><span className="text-[10px] text-slate-500 truncate max-w-full">{m}</span></div>)}</div>{!Object.keys(overview?.months||{}).length&&<p className="text-sm text-slate-500">Ni podatkov.</p>}</div>
             <div className={`${card} p-5 space-y-3`}><h2 className="font-semibold">Status računov</h2>{Object.entries(overview?.statuses||{}).map(([label,n])=><div key={label}><div className="flex justify-between gap-2 text-xs"><span>{label}</span><b>{String(n)}</b></div><div className="h-2 mt-1 rounded bg-slate-100 dark:bg-slate-800"><div className="h-full rounded bg-blue-600" style={{width:`${Math.min(100,100*Number(n)/Math.max(1,overview?.total||0))}%`}}/></div></div>)}{!Object.keys(overview?.statuses||{}).length&&<p className="text-sm text-slate-500">Ni podatkov.</p>}</div>
           </div>
-          <div className={`${card} overflow-hidden`}><div className="flex flex-wrap items-center justify-between gap-2 p-5"><h2 className="text-lg font-bold">Zadnji naloženi računi</h2><button className={btnS} onClick={()=>setTab("racuni")}>Odpri vse račune</button></div><div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="bg-slate-100 dark:bg-slate-800 text-slate-500"><tr>{["Dobavitelj","Številka računa","Datum","Znesek","Status","Naložil"].map(x=><th key={x} className="px-4 py-3 font-medium whitespace-nowrap">{x}</th>)}</tr></thead><tbody>{[...list].sort((a,b)=>b.created.localeCompare(a.created)).slice(0,8).map(i=><tr key={i.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"><td className="px-4 py-3"><button className="flex items-center gap-2 text-left font-semibold hover:underline" onClick={()=>{pick(i);setTab("racuni");}}><Ico n="file" c="w-5 h-5 text-red-600 shrink-0"/>{get(i.data,"dobavitelj.naziv")||i.filename}</button></td><td className="px-4 py-3">{get(i.data,"stevilka_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap">{get(i.data,"datum_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap font-medium">{eur(get(i.data,"skupaj_bruto"))}</td><td className="px-4 py-3"><Chip s={i.stanje}/></td><td className="px-4 py-3 whitespace-nowrap">{i.user_name||`Uporabnik #${i.user_id}`}</td></tr>)}</tbody></table>{!list.length&&<p className="p-8 text-center text-sm text-slate-500">Ni še naloženih računov.</p>}</div></div>
+          <div className={`${card} overflow-hidden`}><div className="flex flex-wrap items-center justify-between gap-2 p-5"><h2 className="text-lg font-bold">Zadnji naloženi računi</h2><button className={btnS} onClick={()=>setTab("racuni")}>Odpri vse račune</button></div><div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="bg-slate-100 dark:bg-slate-800 text-slate-500"><tr>{["Dobavitelj","Številka računa","Datum","Znesek","Status","Naložil"].map(x=><th key={x} className="px-4 py-3 font-medium whitespace-nowrap">{x}</th>)}</tr></thead><tbody>{[...list].sort((a,b)=>b.created.localeCompare(a.created)).slice(0,8).map(i=><tr key={i.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"><td className="px-4 py-3"><button className="flex items-center gap-2 text-left font-semibold hover:underline" onClick={()=>{pick(i);setTab("racuni");}}><Ico n="file" c="w-5 h-5 text-red-600 shrink-0"/>{get(i.data,"dobavitelj.naziv")||i.filename}</button></td><td className="px-4 py-3">{get(i.data,"stevilka_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap">{get(i.data,"datum_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap font-medium">{eur(get(i.data,"skupaj_bruto"))}</td><td className="px-4 py-3"><Chip s={i.stanje}/></td><td className="px-4 py-3 whitespace-nowrap">{i.user_name||`Uporabnik #${i.user_id}`}{i.reviewer&&" · Pregledal "+i.reviewer}</td></tr>)}</tbody></table>{!list.length&&<p className="p-8 text-center text-sm text-slate-500">Ni še naloženih računov.</p>}</div></div>
         </section>}
         {tab === "clients" && <section className="space-y-4"><h1 className="text-2xl font-bold">Poslovne stranke</h1>{admin&&<div className={`${card} p-5 space-y-3`}>
           <h2 className="font-semibold">Dostop do portala</h2>
@@ -736,7 +744,7 @@ export default function App() {
               <p className="font-semibold text-sm">Dodeljene stranke</p>
               {clients.map(c=><label key={c.id} className="flex gap-2 text-sm"><input type="checkbox" checked={employeeForm.clients.includes(c.id)} onChange={e=>setEmployeeForm({...employeeForm,clients:e.target.checked?[...employeeForm.clients,c.id]:employeeForm.clients.filter((x:number)=>x!==c.id)})}/>{c.name}</label>)}
             </>}
-            <button className={btnP} onClick={saveEmployee}>{employeeForm.role==="stranka"?"Shrani dostop stranke":"Shrani uporabnika"}</button>{employeeForm.role==="stranka"&&<a href="/?portal" target="_blank" rel="noopener noreferrer" className="text-sm underline block">Odpri ločen portal za stranke</a>}</div>{employees.filter(e=>(`${e.display_name||""} ${e.email}`.toLowerCase().includes(userSearch.trim().toLowerCase())) && (!userStatus || (userStatus==="recent"?e.recently_active:userStatus==="enabled"?e.active:!e.active))).map(e=><div key={e.id} className={`${card} p-4 flex justify-between items-center`}><div><b>{e.display_name || e.email}</b>{e.role==="stranka"&&e.requested_company&&<p className="text-sm text-slate-500">{e.clients.length ? "Prijavljeno podjetje" : "Čaka na povezavo"} · {e.requested_company}</p>}{e.display_name&&<p className="text-sm text-slate-500">{e.email}</p>}<p className="text-sm text-slate-500">{e.role} · {e.active?"Omogočen":"Deaktiviran"} · {e.shared_access?"Skupni dostop":"Omejen dostop"}</p><p className="text-sm font-medium">Naloženih računov: {list.filter(i=>i.user_id===e.id).length}</p><p className="text-sm mt-1"><span className={e.recently_active?"text-emerald-600 font-medium":"text-slate-500"}>{e.recently_active?"● Nedavno aktiven":"○ Ni nedavne aktivnosti"}</span></p><p className="text-xs text-slate-500">Zadnja prijava: {e.last_login?new Date(e.last_login).toLocaleString("sl-SI"):"Ni zabeležena"}</p><p className="text-xs text-slate-500">Zadnja aktivnost: {e.last_seen?new Date(e.last_seen).toLocaleString("sl-SI"):"Ni zabeležena"}</p>{nameEdit?.id===e.id&&<div className="mt-2 flex flex-wrap gap-2"><input className={inp} aria-label="Ime in priimek" maxLength={120} value={nameEdit.value} onChange={ev=>setNameEdit({id:e.id,value:ev.target.value})}/><button className={btnP} onClick={saveEmployeeName}>Shrani ime</button><button className={btnS} onClick={()=>setNameEdit(null)}>Prekliči</button></div>}</div><div className="flex flex-wrap gap-2"><button className={btnP} onClick={()=>showUserInvoices(e.id)}>Računi</button><button className={btnS} onClick={()=>showUserActivity(e.id)}>Aktivnost</button>{e.role!=="admin"&&e.role!=="stranka"&&e.active&&<button className={btnS} onClick={()=>changeSharedAccess([e.id],!e.shared_access)}>{e.shared_access?"Omeji dostop":"Omogoči skupni dostop"}</button>}<button className={btnS} onClick={()=>setNameEdit({id:e.id,value:e.display_name||""})}>Uredi ime</button>{e.id!==profile.id&&<button className={btnS} onClick={()=>{
+            <button className={btnP} onClick={saveEmployee}>{employeeForm.role==="stranka"?"Shrani dostop stranke":"Shrani uporabnika"}</button>{employeeForm.role==="stranka"&&<a href="/?portal" target="_blank" rel="noopener noreferrer" className="text-sm underline block">Odpri ločen portal za stranke</a>}</div>{employees.filter(e=>(`${e.display_name||""} ${e.email}`.toLowerCase().includes(userSearch.trim().toLowerCase())) && (!userStatus || (userStatus==="recent"?e.recently_active:userStatus==="enabled"?e.active:!e.active))).map(e=><div key={e.id} className={`${card} p-4 flex justify-between items-center`}><div><b>{e.display_name || e.email}</b>{e.role==="stranka"&&e.requested_company&&<p className="text-sm text-slate-500">{e.clients.length ? "Prijavljeno podjetje" : "Čaka na povezavo"} · {e.requested_company}</p>}{e.display_name&&<p className="text-sm text-slate-500">{e.email}</p>}<p className="text-sm text-slate-500">{e.role} · {e.active?"Omogočen":"Deaktiviran"} · {e.shared_access?"Skupni dostop":"Omejen dostop"}</p><p className="text-sm font-medium">Naloženih računov: {list.filter(i=>i.user_id===e.id).length}</p><p className="text-sm mt-1"><span className={e.recently_active?"text-emerald-600 font-medium":"text-slate-500"}>{e.recently_active?"● Nedavno aktiven":"○ Ni nedavne aktivnosti"}</span></p><p className="text-xs text-slate-500">Zadnja prijava: {e.last_login?new Date(e.last_login).toLocaleString("sl-SI"):"Ni zabeležena"}</p><p className="text-xs text-slate-500">Zadnja aktivnost: {e.last_seen?new Date(e.last_seen).toLocaleString("sl-SI"):"Ni zabeležena"}</p>{nameEdit&&nameEdit.id===e.id&&<div className="mt-2 flex flex-wrap gap-2"><input className={inp} aria-label="Ime in priimek" maxLength={120} value={nameEdit.value} onChange={ev=>setNameEdit({id:e.id,value:ev.target.value})}/><button className={btnP} onClick={saveEmployeeName}>Shrani ime</button><button className={btnS} onClick={()=>setNameEdit(null)}>Prekliči</button></div>}</div><div className="flex flex-wrap gap-2"><button className={btnP} onClick={()=>showUserInvoices(e.id)}>Računi</button><button className={btnS} onClick={()=>showUserActivity(e.id)}>Aktivnost</button>{e.role!=="admin"&&e.role!=="stranka"&&e.active&&<button className={btnS} onClick={()=>changeSharedAccess([e.id],!e.shared_access)}>{e.shared_access?"Omeji dostop":"Omogoči skupni dostop"}</button>}<button className={btnS} onClick={()=>setNameEdit({id:e.id,value:e.display_name||""})}>Uredi ime</button>{e.id!==profile.id&&<button className={btnS} onClick={()=>{
               setEmployeeForm({...e,password:""});
               requestAnimationFrame(()=>document.getElementById("account-editor")?.scrollIntoView({block:"start"}));
             }}>{e.role==="stranka"?"Uredi dostop stranke":"Uredi"}</button>}</div></div>)}</section>}
@@ -800,6 +808,47 @@ export default function App() {
               <label className={btnP}><Ico n="file" c="w-4 h-4" />Izberi datoteke<input hidden type="file" multiple accept="application/pdf,image/*" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
               <label className={btnS}><Ico n="camera" c="w-4 h-4" />Fotografiraj<input hidden type="file" accept="image/*" capture="environment" disabled={batchActive || !canEdit} onChange={e => { upload(e.currentTarget.files); e.currentTarget.value = ""; }} /></label>
             </div>
+            {canEdit&&<div className="flex justify-center gap-2 flex-wrap mt-3">
+              <label className={btnS}>Uvozi ZIP<input type="file" hidden accept=".zip" disabled={busy||batchActive} onChange={async e=>{
+                const file=e.target.files?.[0];e.target.value=""
+                if(!file)return
+                const body=new FormData()
+                body.append("file",file)
+                if(clientId)body.append("client_id",clientId)
+                setBusy(true)
+                try{
+                  const rows=await (await api("/invoices/archive",{method:"POST",body})).json()
+                  setMsg("V čakalni vrsti: "+rows.filter((r:any)=>r.id).length+" / "+rows.length)
+                  await load()
+                }catch(e){setMsg(String(e))}finally{setBusy(false)}
+              }}/></label>
+              <label className={btnS}>Razdeli PDF<input hidden type="file" accept=".pdf" disabled={busy||batchActive} onChange={async e=>{
+                const f=e.target.files?.[0];e.target.value=""
+                if(!f)return
+                try{
+                  if(f.size>50*1024*1024)throw Error("Največ 50 MB.")
+                  const {PDFDocument}=await import("pdf-lib")
+                  const source=await PDFDocument.load(await f.arrayBuffer())
+                  const total=source.getPageCount()
+                  const cuts=prompt("PDF ima "+total+" strani. Vnesi začetne strani računov po prvem, ločene z vejico (npr. 3,5).")
+                  if(!cuts)return
+                  const pages=[1,...cuts.split(",").map(Number),total+1]
+                  if(pages.length>MAX_BATCH+1||pages.some((p,i)=>!Number.isInteger(p)||(i>0&&p<=pages[i-1])))throw Error("Neveljavne meje računov.")
+                  const files:File[]=[]
+                  let bytes=0
+                  for(let j=1;j<pages.length;j++){
+                    const pdf=await PDFDocument.create()
+                    const indices=Array.from({length:pages[j]-pages[j-1]},(_,k)=>pages[j-1]-1+k)
+                    for(const page of await pdf.copyPages(source,indices))pdf.addPage(page)
+                    const data=await pdf.save()
+                    bytes+=data.length
+                    if(bytes>100*1024*1024)throw Error("Skupaj največ 100 MB.")
+                    files.push(new File([new Uint8Array(data)],f.name.slice(0,-4)+"-"+j+".pdf",{type:"application/pdf"}))
+                  }
+                  if(localStorage.getItem("tok")===tok)upload(files)
+                }catch(e){setMsg(String(e))}
+              }}/></label>
+            </div>}
             {canEdit&&<MultiPageScan key={tok} disabled={batchActive||!canEdit} onPDF={pdf=>{if(localStorage.getItem("tok")===tok&&!processing.current)upload([pdf]);}}/>}
             <label className="mt-4 inline-flex items-center gap-2 text-sm"><input type="checkbox" checked={backgroundOCR} disabled={batchActive} onChange={e=>setBackgroundOCR(e.target.checked)}/> OCR na strežniku po nalaganju</label>
             {backgroundOCR&&<p className="text-xs text-slate-500 mt-1">Ko so vsi dokumenti sprejeti, lahko zapreš brskalnik. Rezultati se prikažejo v seznamu računov.</p>}
@@ -842,12 +891,35 @@ export default function App() {
                   <button type="button" className={btnS} disabled={busy || downloading || dirty || !bulkKind} onClick={changeSelectedKind}>
                     Nastavi vrsto ({selectedDocuments.length})
                   </button>
+                  {admin&&<button className={btnS} disabled={busy||dirty} onClick={async()=>{
+                    const rows=selectedDocuments.filter(i=>i.status==="pregled"&&!i.warnings.length&&(!i.data.vrsta_dokumenta||i.data.vrsta_dokumenta==="racun"))
+                    if(!rows.length||!confirm("Potrdi izbrane račune brez opozoril ("+rows.length+")?"))return
+                    setBusy(true)
+                    let done=0
+                    try{
+                      for(const i of rows){
+                        if(localStorage.getItem("tok")!==tok)break
+                        try{await jpost("/invoices/"+i.id,{data:i.data,revision:i.revision,confirm:true,acknowledge:false},"PUT");done++}
+                        catch{continue}
+                      }
+                      await load()
+                      setMsg("Potrjeno "+done+" od "+selectedDocuments.length+". Preostale preverite posamično.")
+                    }finally{setBusy(false)}
+                  }}>Potrdi brez opozoril</button>}
                   {dirty && <p className="text-xs text-slate-500">Najprej shrani ali zavrzi odprte spremembe.</p>}
                 </div>
               )}
             <ul className="space-y-2">
+              <li className="flex items-center flex-wrap gap-2 text-sm">
+                <select aria-label="Razvrsti" value={order} onChange={e=>{setOrder(e.target.value);setPage(0)}}>
+                  <option value="latest">Najnovejši</option><option value="old">Najstarejši</option><option value="name">Ime datoteke</option>
+                </select>
+                <button className={btnS} disabled={!currentPage} onClick={()=>setPage(currentPage-1)}>←</button>
+                {currentPage+1} / {lastPage+1}
+                <button className={btnS} disabled={currentPage>=lastPage} onClick={()=>setPage(currentPage+1)}>→</button>
+              </li>
               {!filtered.length && <li className={`${card} p-6 text-center text-sm text-slate-500`}>Za izbrane filtre ni računov.</li>}
-              {filtered.map(i => (
+              {filtered.slice(currentPage*30,currentPage*30+30).map(i => (
                 <li key={i.id} className="flex items-center gap-2"><input type="checkbox" className="h-5 w-5 shrink-0" aria-label={`Izberi dokument ${i.filename} (#${i.id})`} checked={checked.has(i.id)} disabled={busy || downloading} onChange={e => {
                   const selected = e.currentTarget.checked;
                   setChecked(previous => {
@@ -860,7 +932,7 @@ export default function App() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{get(i.data, "dobavitelj.naziv") || i.filename}</div>
                     <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-slate-500"><span className="truncate">{get(i.data, "stevilka_racuna") || "brez številke"}</span><span className="font-medium text-slate-700 dark:text-slate-300">{eur(get(i.data, "skupaj_bruto"))}</span></div>
-                    <p className="text-xs text-slate-500 mt-1">Naložil: {i.user_name||`Uporabnik #${i.user_id}`}</p>{!i.client_id&&i.suggested_client&&<p className="text-xs text-blue-700 dark:text-blue-300">Predlog stranke: {i.suggested_client.name}</p>}<div className="mt-2"><Chip s={i.stanje} /></div>
+                    <p className="text-xs text-slate-500 mt-1">Naložil: {i.user_name||`Uporabnik #${i.user_id}`}{i.reviewer&&" · Pregledal "+i.reviewer}</p>{!i.client_id&&i.suggested_client&&<p className="text-xs text-blue-700 dark:text-blue-300">Predlog stranke: {i.suggested_client.name}</p>}<div className="mt-2"><Chip s={i.stanje} /></div>
                   </div>
                 </button></li>))}
             </ul>

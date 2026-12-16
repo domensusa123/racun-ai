@@ -1,3 +1,4 @@
+import {Inbox} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { useEffect, useState } from "react";
 import BrandLogo from "./BrandLogo";
@@ -134,6 +135,7 @@ export default function ClientPortal() {
         <p>Registracija je zaključena. Ko računovodja poveže tvoje podjetje, lahko začneš nalagati dokumente.</p>
       </section>}
       {snapshot && !snapshot.pending && <>
+        <Inbox key={token} token={token}/>
         <section id="nalaganje" className={`${card} space-y-4 p-5`}>
           <h2 className="text-lg font-semibold">Naloži dokumente</h2>
           <form className="space-y-3 rounded-xl border-2 border-dashed border-blue-300 bg-blue-50/40 p-4 dark:border-slate-700 dark:bg-slate-800/60"

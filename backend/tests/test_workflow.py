@@ -279,6 +279,7 @@ class Workflow(unittest.TestCase):
             with patch.object(main,'engine',legacy),patch.object(main,'SessionLocal',sessionmaker(legacy)):
                 main.migrate();main.migrate()
             with legacy.connect() as conn:
+                conn.execute(text("SELECT set_config('racun.org','1',true)"))
                 self.assertEqual(conn.execute(text("SELECT encode(file,'hex') FROM invoices WHERE id=9")).scalar(),"25504446")
                 self.assertEqual(conn.execute(text("SELECT role FROM users WHERE id=1")).scalar(),"racunovodja")
                 self.assertIn("ocr_lease",{c["name"] for c in inspect(conn).get_columns("invoices")})

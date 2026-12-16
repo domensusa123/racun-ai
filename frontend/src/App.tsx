@@ -2,7 +2,7 @@ import {Credits,Landing,Inbox} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { inp, btnP, btnS, card } from "./uiStyles";
 import { useCallback, useEffect, useState, useRef } from "react";
-import BrandLogo from "./BrandLogo";
+import {Wordmark,PortalHeader,Summary,UploadMark} from "./PortalLayout"
 import MultiPageScan from "./MultiPageScan";
 
 const MAX_BATCH = 50;
@@ -46,7 +46,7 @@ const FIELDS: [string, string][] = [
 const AMOUNTS: [string, string][] = [["skupaj_neto", "Neto"], ["skupaj_ddv", "DDV"], ["skupaj_bruto", "Skupaj"]];
 const CHIP: Record<string, [string, string]> = {
   "Čaka na pregled": ["bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-400/20", "bg-amber-500"],
-  "Pripravljen za prenos": ["bg-blue-50 text-blue-700 ring-blue-600/20 dark:bg-blue-500/10 dark:text-blue-300 dark:ring-blue-400/20", "bg-blue-500"],
+  "Pripravljen za prenos": ["bg-teal-50 text-teal-700 ring-teal-600/20 dark:bg-teal-500/10 dark:text-teal-300 dark:ring-teal-400/20", "bg-teal-500"],
   "Osnutek v Minimaxu": ["bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-400/20", "bg-emerald-500"],
   "Napaka": ["bg-red-50 text-red-700 ring-red-600/20 dark:bg-red-500/10 dark:text-red-300 dark:ring-red-400/20", "bg-red-500"],
 };
@@ -64,12 +64,7 @@ const Chip = ({ s }: { s: string }) => {
   const [c, d] = CHIP[s] || ["", "bg-slate-400"];
   return <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset whitespace-nowrap ${c}`}><span className={`h-1.5 w-1.5 rounded-full ${d}`} />{s}</span>;
 };
-const Logo = () => (
-  <div className="flex items-center gap-2.5">
-    <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white shadow-md shadow-blue-600/30"><Ico n="file" c="w-5 h-5" /></div>
-    <div className="text-lg font-bold tracking-tight">Račun <span className="text-blue-600 dark:text-blue-400">AI</span></div>
-  </div>
-);
+const Logo = Wordmark
 const Footer = () => (
   <footer className="py-6 text-center text-xs text-slate-500 dark:text-slate-500">Program je v lasti družbe Računovodski servis Domen © 2026</footer>
 );
@@ -500,23 +495,23 @@ export default function App() {
 
   if (!tok && !new URLSearchParams(location.search).has("login")) return <Landing />
   if (!tok) return (
-    <div className="min-h-screen flex flex-col">
+    <div className="portal flex flex-col">
       <div className="flex-1 grid md:grid-cols-2">
-        <aside className="hidden md:flex flex-col justify-between bg-gradient-to-br from-blue-700 via-blue-700 to-indigo-800 p-12 text-white">
+        <aside className="hidden md:flex flex-col justify-between bg-[#102c49] rounded-3xl m-6 p-12 text-white">
           <div className="flex items-center gap-2.5"><div className="grid h-9 w-9 place-items-center rounded-xl bg-white/15"><Ico n="file" /></div><span className="text-lg font-bold tracking-tight">Račun AI</span></div>
           <div className="space-y-6">
             <h2 className="text-4xl font-bold leading-tight tracking-tight">Računi na enem mestu,<br />brez ročnega vnosa.</h2>
-            <ul className="space-y-3 text-blue-100">
+            <ul className="space-y-3 text-slate-200">
               {["Samodejno branje PDF računov in fotografij", "Preverjanje zneskov, DDV in davčne številke", "Izvoz PDF in eSLOG XML"].map(t => (
                 <li key={t} className="flex items-center gap-3"><span className="grid h-6 w-6 place-items-center rounded-full bg-white/15"><Ico n="check" c="w-3.5 h-3.5" /></span>{t}</li>))}
             </ul>
           </div>
-          <p className="text-xs text-blue-200/80">Program je v lasti družbe Računovodski servis Domen © 2026</p>
+          <p className="text-xs text-slate-300">Program je v lasti družbe Računovodski servis Domen © 2026</p>
         </aside>
         <main className="flex items-center justify-center p-6">
-          <form className="w-full max-w-sm space-y-5" onSubmit={event=>{event.preventDefault();void auth("login");}}> 
-            <div className="md:hidden"><Logo /></div>
-            <div><h1 className="text-2xl font-bold tracking-tight">Dobrodošli</h1><p className="text-sm text-slate-500 mt-1">Prijavite se ali ustvarite račun.</p></div>
+          <form className="w-full max-w-md space-y-5 bg-white dark:bg-slate-900 sm:p-8 p-5 rounded-3xl border" onSubmit={event=>{event.preventDefault();void auth("login");}}>
+            <a href="/" className="inline-block"><Logo /></a>
+            <div><h1 className="text-2xl font-bold tracking-tight">Dobrodošli</h1><p className="text-sm text-slate-500 mt-1">Prijavite se v svoj delovni prostor.</p></div>
             {challenge ? <label className="block">Novo geslo (vsaj 10 znakov)
               <input className={inp} type="password" autoComplete="new-password" minLength={10} maxLength={256} required value={newPassword} onChange={e=>setNewPassword(e.target.value)}/>
             </label> : <div className="space-y-3">
@@ -661,42 +656,35 @@ export default function App() {
 
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 lg:pl-64">
-      <aside className="bg-[#102c49] text-white lg:fixed lg:inset-y-0 lg:left-0 lg:w-64 lg:overflow-y-auto flex flex-col p-4 gap-5">
-        <div className="rounded-lg bg-white overflow-hidden"><BrandLogo className="block w-full h-auto object-contain"/></div>
-        <div className="px-2"><div className="flex items-center gap-2 text-xl font-bold"><Ico n="file"/>Račun <span className="text-lime-400">AI</span></div><p className="text-xs text-slate-300 mt-2">Upravljanje računov in dokumentov</p></div>
-        <nav className="hidden lg:flex lg:flex-col gap-1">
-          {([["dashboard","Nadzorna plošča","chart"],["racuni","Računi / OCR / XML","file"],["minimax","Minimax","link"],["clients","Stranke","file"],["employees","Sodelavci","file"],["audit","Zgodovina","refresh"]] as const).filter(([t])=>(!scanner || t==="racuni") && (t!=="employees" || admin) && (t!=="minimax" || canApprove)).map(([t,l,ic])=><button key={t} onClick={()=>setTab(t)} aria-current={tab===t?"page":undefined} className={`flex items-center gap-3 rounded-lg px-4 py-3 text-sm text-left font-medium ${tab===t?"bg-green-700 text-white":"text-slate-200 hover:bg-white/10"}`}><Ico n={ic}/>{l}</button>)}
-        </nav>
-        <div className="hidden lg:block lg:mt-auto border-t border-white/15 pt-4"><button className="block px-3 py-2 text-sm text-slate-200" onClick={()=>setSecurity(true)}>Varnost računa</button><button onClick={logout} className="flex items-center gap-3 px-3 py-2 text-sm text-slate-200 hover:text-white"><Ico n="logout"/>Odjava</button></div>
-      </aside>
-      <header className="sticky top-0 z-20 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 lg:gap-4 lg:px-5 lg:py-4">
-          <div><h1 className="text-xl font-bold tracking-tight">Dobrodošli v <span className="text-blue-700 dark:text-blue-300">Račun</span> <span className="text-green-700 dark:text-green-400">AI</span></h1><p className="text-xs text-slate-500">Računovodski servis Domen</p></div>
-          <div className="lg:hidden flex gap-2 flex-wrap"><button className={btnS} onClick={()=>setSecurity(true)}>Varnost računa</button><button className={btnS} onClick={()=>setTab("racuni")}>Skeniraj / naloži</button>{admin&&<button className={btnS} onClick={()=>setTab("employees")}>Sodelavci</button>}{canApprove&&<button className={btnS} onClick={()=>setTab("minimax")}>Minimax</button>}<button className={btnS} onClick={logout}>Odjava</button></div>
-          <form className="flex gap-2 flex-1 max-w-md" onSubmit={e=>{e.preventDefault();setTab("racuni");}}><input className={inp} aria-label="Išči račune" placeholder="Išči račune, dobavitelje, stranke …" value={search} onChange={e=>setSearch(e.target.value)}/><button className={btnS} type="submit">Išči</button></form>
-          <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-full bg-slate-100 text-slate-700 font-bold">{ini(profile?.display_name||profile?.email)}</span><div><div className="text-sm font-semibold">{profile?.display_name||profile?.email}</div><div className="text-xs text-slate-500">{profile?.role}</div></div></div>
+    <div className="portal flex flex-col">
+      <PortalHeader identity={profile.display_name||profile.email} logout={logout} security={()=>setSecurity(true)}
+        nav={<>{([["dashboard","Pregled"],["racuni","Računi"],["clients","Stranke"],["employees","Sodelavci"],["audit","Zgodovina"],["minimax","Minimax"]] as const)
+          .filter(([t])=>(!scanner||t==="racuni")&&(t!=="employees"||admin)&&(t!=="minimax"||canApprove))
+          .map(([t,label])=><button key={t} aria-current={tab===t?"page":undefined} onClick={()=>setTab(t)}>{label}</button>)}</>}/>
+      <main className="portal-width flex-1 space-y-5 py-5 lg:py-8">
+        {tab==="dashboard"&&<Summary label="Računovodstvo" title={"Pozdravljeni, "+profile.display_name}
+          action={<button className="portal-cta" onClick={()=>setTab("racuni")}>+ Naloži dokumente</button>}
+          stats={[["Naloženi računi",overview?.total??list.length],["V pregledu",list.filter(i=>i.stanje==="Čaka na pregled").length],
+            ["Pripravljeni za prenos",list.filter(i=>i.stanje==="Pripravljen za prenos").length],
+            ["Osnutki v Minimaxu",list.filter(i=>i.stanje==="Osnutek v Minimaxu").length],["Poslovne stranke",clients.length]]}/>}
+        <div className="flex flex-wrap gap-3 justify-between items-center">
+          {tab!=="racuni"&&<form className="flex gap-2 flex-1 max-w-md" onSubmit={e=>{e.preventDefault();setTab("racuni");}}><input className={inp} aria-label="Išči račune" placeholder="Išči račune, dobavitelje, stranke …" value={search} onChange={e=>setSearch(e.target.value)}/><button className={btnS} type="submit">Išči</button></form>}
+          <div className="text-xs text-slate-500 flex flex-wrap gap-2">
+            <span className={syncError?"text-red-600":"text-teal-700"}>{syncError?"Sinhronizacija ni uspela":syncTime?`● Sinhronizirano ob ${syncTime}`:"Povezovanje…"}</span>
+            <span>{profile.shared_access?"Skupno delovno okolje":"Dodeljeni in lastni računi"}</span>
+            {admin&&dbType==="sqlite"&&<span className="text-amber-700">SQLite: preveri trajno shranjevanje na Renderju.</span>}
+          </div>
         </div>
-      </header>
-      <nav aria-label="Mobilna navigacija" className="lg:hidden fixed z-40 bottom-0 inset-x-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-700 grid grid-cols-4 gap-1 px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-        {([["dashboard","Domov","chart"],["racuni","Računi","file"],["clients","Stranke","file"],["audit","Zgodovina","refresh"]] as const).filter(([t])=>!scanner || t==="racuni").map(([t,l,ic])=><button key={t} onClick={()=>setTab(t)} aria-current={tab===t?"page":undefined} className={`flex flex-col items-center gap-1 py-2 text-xs rounded-lg ${tab===t?"text-blue-700 bg-blue-50 dark:bg-slate-800":"text-slate-500"}`}><Ico n={ic}/>{l}</button>)}
-      </nav>
-      <main className="mx-auto w-full max-w-screen-2xl flex-1 space-y-5 px-4 py-5 pb-28 lg:pb-5 xl:px-6">
         <Credits key={tok} token={tok} admin={admin}/>
-        {tab==="clients"&&admin&&<Inbox key={tok} token={tok} accounts={employees}/> }
+        {tab==="clients"&&admin&&<Inbox key={"inbox-"+tok} token={tok} accounts={employees}/> }
         {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
-        <div className="text-xs text-slate-500 flex flex-wrap gap-3 items-center"><span className={syncError?"text-red-600":"text-emerald-600"}>{syncError?"Sinhronizacija ni uspela – ponovni poskus samodejno":syncTime?`● Sinhronizirano ob ${syncTime}`:"Povezovanje…"}</span><span>{profile?.shared_access?"Skupno delovno okolje":"Dodeljeni in lastni računi"} · osvežitev vsakih 10 s</span>{admin&&dbType==="sqlite"&&<span className="text-amber-600">SQLite: preveri trajno shranjevanje na Renderju.</span>}</div>
-
         {tab === "dashboard" && <section className="space-y-5">
-          {admin&&<ProcessingOverview clients={clients} team={team} load={loadProcessing}/> }
-          <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
-            {([["Naloženi računi",overview?.total??list.length,"upload"],["V pregledu",list.filter(i=>i.stanje==="Čaka na pregled").length,"alert"],["Pripravljeni za prenos",list.filter(i=>i.stanje==="Pripravljen za prenos").length,"check"],["Osnutki v Minimaxu",list.filter(i=>i.stanje==="Osnutek v Minimaxu").length,"refresh"],["Poslovne stranke",clients.length,"file"]] as const).map(([label,n,ic])=><div key={label} className={`${card} p-4 flex items-center gap-3`}><span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-700"><Ico n={ic}/></span><div><p className="text-xs font-medium text-slate-500">{label}</p><p className="text-2xl font-bold tabular-nums">{n}</p></div></div>)}
-          </div>
           <div className="grid gap-4 xl:grid-cols-3">
-            <div className={`${card} p-4`}><div className="h-full min-h-[220px] border-2 border-dashed border-blue-300 rounded-lg flex flex-col items-center justify-center text-center p-4 gap-3 bg-blue-50/40 dark:bg-slate-800" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!canEdit||batchActive)return;if(clientId){setMsg("Pred nalaganjem preverite izbrano stranko v zavihku Računi.");setTab("racuni");return;}upload(e.dataTransfer.files);setTab("racuni");}}><Ico n="upload" c="w-10 h-10 text-blue-700"/><h2 className="font-bold text-lg">Naložite račune</h2><p className="text-sm text-slate-500">PDF, JPG, PNG ali WEBP · do {MAX_BATCH} datotek</p><button className={btnP} onClick={()=>setTab("racuni")}>Izberi datoteke</button></div></div>
-            <div className={`${card} p-5`}><h2 className="font-semibold mb-5">Računi po mesecih</h2><div className="flex gap-2 items-end h-36">{Object.entries(overview?.months||{}).sort().slice(-6).map(([m,n])=><div key={m} className="flex-1 min-w-0 flex flex-col items-center justify-end h-full gap-1"><span className="text-xs">{String(n)}</span><div className="w-full max-w-10 bg-green-500 rounded-t" style={{height:`${100*Number(n)/Math.max(1,...Object.values(overview?.months||{}).map(Number))}%`}}/><span className="text-[10px] text-slate-500 truncate max-w-full">{m}</span></div>)}</div>{!Object.keys(overview?.months||{}).length&&<p className="text-sm text-slate-500">Ni podatkov.</p>}</div>
-            <div className={`${card} p-5 space-y-3`}><h2 className="font-semibold">Status računov</h2>{Object.entries(overview?.statuses||{}).map(([label,n])=><div key={label}><div className="flex justify-between gap-2 text-xs"><span>{label}</span><b>{String(n)}</b></div><div className="h-2 mt-1 rounded bg-slate-100 dark:bg-slate-800"><div className="h-full rounded bg-blue-600" style={{width:`${Math.min(100,100*Number(n)/Math.max(1,overview?.total||0))}%`}}/></div></div>)}{!Object.keys(overview?.statuses||{}).length&&<p className="text-sm text-slate-500">Ni podatkov.</p>}</div>
+            <div className={`${card} p-4`}><div className="drop h-full min-h-[220px] border-2 border-dashed border-teal-300 rounded-lg flex flex-col items-center justify-center text-center p-4 gap-3 bg-teal-50/40 dark:bg-slate-800" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!canEdit||batchActive)return;if(clientId){setMsg("Pred nalaganjem preverite izbrano stranko v zavihku Računi.");setTab("racuni");return;}upload(e.dataTransfer.files);setTab("racuni");}}><UploadMark/><h2 className="font-bold text-lg">Naložite račune</h2><p className="text-sm text-slate-500">PDF, JPG, PNG ali WEBP · do {MAX_BATCH} datotek</p><button className={btnP} onClick={()=>setTab("racuni")}>Izberi datoteke</button></div></div>
+            <div className={`${card} p-5`}><h2 className="font-semibold mb-5">Računi po mesecih</h2><div className="flex gap-2 items-end h-36 empty:hidden">{Object.entries(overview?.months||{}).sort().slice(-6).map(([m,n])=><div key={m} className="flex-1 min-w-0 flex flex-col items-center justify-end h-full gap-1"><span className="text-xs">{String(n)}</span><div className="w-full max-w-10 bg-teal-600 rounded-t" style={{height:`${100*Number(n)/Math.max(1,...Object.values(overview?.months||{}).map(Number))}%`}}/><span className="text-[10px] text-slate-500 truncate max-w-full">{m}</span></div>)}</div>{!Object.keys(overview?.months||{}).length&&<p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300">Po prvem nalaganju se bo tukaj prikazal mesečni pregled.</p>}</div>
+            <div className={`${card} p-5 space-y-3`}><h2 className="font-semibold">Status računov</h2>{Object.entries(overview?.statuses||{}).map(([label,n])=><div key={label}><div className="flex justify-between gap-2 text-xs"><span>{label}</span><b>{String(n)}</b></div><div className="h-2 mt-1 rounded bg-slate-100 dark:bg-slate-800"><div className="h-full rounded bg-teal-600" style={{width:`${Math.min(100,100*Number(n)/Math.max(1,overview?.total||0))}%`}}/></div></div>)}{!Object.keys(overview?.statuses||{}).length&&<p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300">Tu boste videli, koliko računov čaka na pregled ali prenos.</p>}</div>
           </div>
+          {admin&&<ProcessingOverview clients={clients} team={team} load={loadProcessing}/> }
           <div className={`${card} overflow-hidden`}><div className="flex flex-wrap items-center justify-between gap-2 p-5"><h2 className="text-lg font-bold">Zadnji naloženi računi</h2><button className={btnS} onClick={()=>setTab("racuni")}>Odpri vse račune</button></div><div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead className="bg-slate-100 dark:bg-slate-800 text-slate-500"><tr>{["Dobavitelj","Številka računa","Datum","Znesek","Status","Naložil"].map(x=><th key={x} className="px-4 py-3 font-medium whitespace-nowrap">{x}</th>)}</tr></thead><tbody>{[...list].sort((a,b)=>b.created.localeCompare(a.created)).slice(0,8).map(i=><tr key={i.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"><td className="px-4 py-3"><button className="flex items-center gap-2 text-left font-semibold hover:underline" onClick={()=>{pick(i);setTab("racuni");}}><Ico n="file" c="w-5 h-5 text-red-600 shrink-0"/>{get(i.data,"dobavitelj.naziv")||i.filename}</button></td><td className="px-4 py-3">{get(i.data,"stevilka_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap">{get(i.data,"datum_racuna")||"—"}</td><td className="px-4 py-3 whitespace-nowrap font-medium">{eur(get(i.data,"skupaj_bruto"))}</td><td className="px-4 py-3"><Chip s={i.stanje}/></td><td className="px-4 py-3 whitespace-nowrap">{i.user_name||`Uporabnik #${i.user_id}`}{i.reviewer&&" · Pregledal "+i.reviewer}</td></tr>)}</tbody></table>{!list.length&&<p className="p-8 text-center text-sm text-slate-500">Ni še naloženih računov.</p>}</div></div>
         </section>}
         {tab === "clients" && <section className="space-y-4"><h1 className="text-2xl font-bold">Poslovne stranke</h1>{admin&&<div className={`${card} p-5 space-y-3`}>
@@ -768,7 +756,7 @@ export default function App() {
               <button className={btnS} onClick={loadDash}><Ico n="refresh" c="w-4 h-4" />Preveri povezavo</button>
             </div>
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-              {dash && ([["Prepoznani računi", "prepoznani", "file", "text-blue-600 bg-blue-50 dark:bg-blue-500/10 dark:text-blue-300"], ["Prejeti", "prejeti", "download", "text-indigo-600 bg-indigo-50 dark:bg-indigo-500/10 dark:text-indigo-300"],
+              {dash && ([["Prepoznani računi", "prepoznani", "file", "text-teal-600 bg-teal-50 dark:bg-teal-500/10 dark:text-teal-300"], ["Prejeti", "prejeti", "download", "text-indigo-600 bg-indigo-50 dark:bg-indigo-500/10 dark:text-indigo-300"],
                 ["Izdani", "izdani", "upload", "text-violet-600 bg-violet-50 dark:bg-violet-500/10 dark:text-violet-300"], ["Preneseni osnutki", "knjizeni", "check", "text-emerald-600 bg-emerald-50 dark:bg-emerald-500/10 dark:text-emerald-300"],
                 ["Čakajo na potrditev", "cakajo", "refresh", "text-amber-600 bg-amber-50 dark:bg-amber-500/10 dark:text-amber-300"], ["Neuspešni prenosi", "neuspesni", "alert", "text-red-600 bg-red-50 dark:bg-red-500/10 dark:text-red-300"]] as const).map(([l, k, ic, tone]) => (
                 <div key={k} className={`${card} p-4 flex items-center gap-4`}>
@@ -795,13 +783,12 @@ export default function App() {
           </section>)}
 
         {tab === "racuni" && (<>
-          <div className={`${card} p-4 grid sm:grid-cols-3 gap-3`}><input className={inp} placeholder="Išči račun, kupca, dobavitelja" value={search} onChange={e=>setSearch(e.target.value)}/><select className={inp} value={clientId} onChange={e=>setClientId(e.target.value)}><option value="">Vse stranke / samodejni predlog</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select className={inp} value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">Vsi statusi</option>{Array.from(new Set(list.map(i=>i.stanje))).map(x=><option key={x}>{x}</option>)}</select><input className={inp} type="month" value={month} onChange={e=>setMonth(e.target.value)}/><select className={inp} value={employeeFilter} onChange={e=>setEmployeeFilter(e.target.value)}><option value="">Vsi zaposleni</option>{team.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select><select aria-label="Vrsta računa" className={inp} value={kindFilter} onChange={e=>setKindFilter(e.target.value)}><option value="">Vse vrste računov</option><option value="prejeti">Prejeti</option><option value="izdani">Izdani</option><option value="dokument">Drugi dokumenti</option><option value="bancni_izpisek">Bančni izpiski</option><option value="neznano">Nejasna vrsta</option><option value="neznan">Nerazvrščeni</option></select><button className={btnS} onClick={downloadCsv}>Izvoz Excel (.xlsx)</button></div>
-          <div><h1 className="text-2xl font-bold tracking-tight">Računi</h1><p className="text-sm text-slate-500 mt-1">Naložite račun, preverite podatke in ga prenesite v Minimax.</p></div>
+          <div><h1 className="text-2xl font-bold tracking-tight">Računi</h1><p className="text-sm text-slate-500 mt-1">Naložite dokumente, preverite prebrane podatke in pripravite izvoz.</p></div>
           <section
             onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
             onDrop={e => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}
-            className={`${card} border-2 border-dashed p-8 text-center transition ${over ? "border-blue-500 bg-blue-50/60 dark:bg-blue-500/5" : "border-slate-300 dark:border-slate-700"}`}>
-            <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300"><Ico n="upload" c="w-7 h-7" /></div>
+            className={`${card} drop border-2 border-dashed p-8 text-center transition ${over ? "border-teal-500 bg-teal-50/60 dark:bg-teal-500/5" : "border-slate-300 dark:border-slate-700"}`}>
+            <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-teal-50 text-teal-600 dark:bg-teal-500/10 dark:text-teal-300"><Ico n="upload" c="w-7 h-7" /></div>
             <p className="mt-4 font-semibold">{batchPending > 0 ? "Obdelava računov …" : "Povlecite račune sem ali jih izberite"}</p>
             <p className="mt-1 text-sm text-slate-500">Do {MAX_BATCH} datotek naenkrat · PDF, JPG, PNG ali WEBP · do 50 MB na datoteko</p>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
@@ -858,7 +845,7 @@ export default function App() {
                 {batchPending > 0 && <span className="text-slate-500">V čakanju ali obdelavi: {batchPending}</span>}
                 {batchFailed > 0 && <span className="ml-2 text-red-700 dark:text-red-400">Neuspešno: {batchFailed}</span>}
               </div>
-              <progress aria-label="Prebrani dokumenti v tem paketu" value={batchRead} max={batch.length} className="mt-2 block h-2 w-full accent-blue-600" />
+              <progress aria-label="Prebrani dokumenti v tem paketu" value={batchRead} max={batch.length} className="mt-2 block h-2 w-full accent-teal-600" />
               {batchActive && <p className="mt-2 text-xs text-slate-500">Med nalaganjem pustite zavihek odprt.</p>}
               {batchResults.map((item, index) => item.ocr === "failed" && <div key={index} className="mt-2 break-words">
                 <span>{item.file.name} · {item.error}</span>{" "}
@@ -867,6 +854,7 @@ export default function App() {
             </div>}
           </section>
 
+          <div className={`${card} p-4 grid sm:grid-cols-3 gap-3`}><input className={inp} aria-label="Išči račune" placeholder="Išči račun, kupca, dobavitelja" value={search} onChange={e=>setSearch(e.target.value)}/><select className={inp} value={clientId} onChange={e=>setClientId(e.target.value)}><option value="">Vse stranke / samodejni predlog</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select className={inp} value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">Vsi statusi</option>{Array.from(new Set(list.map(i=>i.stanje))).map(x=><option key={x}>{x}</option>)}</select><input className={inp} type="month" value={month} onChange={e=>setMonth(e.target.value)}/><select className={inp} value={employeeFilter} onChange={e=>setEmployeeFilter(e.target.value)}><option value="">Vsi zaposleni</option>{team.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select><select aria-label="Vrsta računa" className={inp} value={kindFilter} onChange={e=>setKindFilter(e.target.value)}><option value="">Vse vrste računov</option><option value="prejeti">Prejeti</option><option value="izdani">Izdani</option><option value="dokument">Drugi dokumenti</option><option value="bancni_izpisek">Bančni izpiski</option><option value="neznano">Nejasna vrsta</option><option value="neznan">Nerazvrščeni</option></select><button className={btnS} onClick={downloadCsv}>Izvoz Excel (.xlsx)</button></div>
           <div className="grid items-start gap-6 lg:grid-cols-[16rem_1fr]">
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -927,12 +915,12 @@ export default function App() {
                     if (selected) next.add(i.id); else next.delete(i.id);
                     return next;
                   });
-                }} /><button onClick={() => pick(i)} className={`flex w-full items-center gap-3 rounded-2xl border bg-white p-3.5 text-left shadow-sm transition hover:shadow dark:bg-slate-900 ${sel?.id === i.id ? "border-blue-500 ring-2 ring-blue-500/20" : "border-slate-200/80 dark:border-slate-800"}`}>
+                }} /><button onClick={() => pick(i)} className={`flex w-full items-center gap-3 rounded-2xl border bg-white p-3.5 text-left shadow-sm transition hover:shadow dark:bg-slate-900 ${sel?.id === i.id ? "border-teal-500 ring-2 ring-teal-500/20" : "border-slate-200/80 dark:border-slate-800"}`}>
                   <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-slate-100 text-sm font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">{ini(get(i.data, "dobavitelj.naziv"))}</div>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{get(i.data, "dobavitelj.naziv") || i.filename}</div>
                     <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-slate-500"><span className="truncate">{get(i.data, "stevilka_racuna") || "brez številke"}</span><span className="font-medium text-slate-700 dark:text-slate-300">{eur(get(i.data, "skupaj_bruto"))}</span></div>
-                    <p className="text-xs text-slate-500 mt-1">Naložil: {i.user_name||`Uporabnik #${i.user_id}`}{i.reviewer&&" · Pregledal "+i.reviewer}</p>{!i.client_id&&i.suggested_client&&<p className="text-xs text-blue-700 dark:text-blue-300">Predlog stranke: {i.suggested_client.name}</p>}<div className="mt-2"><Chip s={i.stanje} /></div>
+                    <p className="text-xs text-slate-500 mt-1">Naložil: {i.user_name||`Uporabnik #${i.user_id}`}{i.reviewer&&" · Pregledal "+i.reviewer}</p>{!i.client_id&&i.suggested_client&&<p className="text-xs text-teal-700 dark:text-teal-300">Predlog stranke: {i.suggested_client.name}</p>}<div className="mt-2"><Chip s={i.stanje} /></div>
                   </div>
                 </button></li>))}
             </ul>
@@ -955,10 +943,10 @@ export default function App() {
                     <div className="mb-1 flex items-center gap-2 font-semibold"><Ico n="alert" c="w-4 h-4" />Za pregled</div>
                     <ul className="list-disc space-y-0.5 pl-5">{sel.warnings.map(w => <li key={w}>{w}</li>)}</ul>
                   </div>)}
-                {canEdit && !sel.client_id && !locked && !dirty && suggestion && suggestion.invoiceId===sel.id && <div className="rounded-lg border border-blue-200 bg-blue-50 text-blue-900 p-3 space-y-2"><p className="font-semibold">Predlagana poslovna stranka: {suggestion.name}</p><p className="text-sm">Davčna številka: {suggestion.tax}. Pred dodelitvijo preveri original in kupca/dobavitelja.</p><button className={btnP} disabled={busy} onClick={async()=>{if(!window.confirm("Potrjuješ dodelitev dokumenta tej stranki?"))return;setBusy(true);try{const result=await (await jpost(`/invoices/${sel.id}/assign`,{client_id:suggestion.id,revision:sel.revision})).json();setSel(result);setSuggestion(null);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}}}>Potrdi predlagano stranko</button></div>}
+                {canEdit && !sel.client_id && !locked && !dirty && suggestion && suggestion.invoiceId===sel.id && <div className="rounded-lg border border-teal-200 bg-teal-50 text-teal-900 p-3 space-y-2"><p className="font-semibold">Predlagana poslovna stranka: {suggestion.name}</p><p className="text-sm">Davčna številka: {suggestion.tax}. Pred dodelitvijo preveri original in kupca/dobavitelja.</p><button className={btnP} disabled={busy} onClick={async()=>{if(!window.confirm("Potrjuješ dodelitev dokumenta tej stranki?"))return;setBusy(true);try{const result=await (await jpost(`/invoices/${sel.id}/assign`,{client_id:suggestion.id,revision:sel.revision})).json();setSel(result);setSuggestion(null);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}}}>Potrdi predlagano stranko</button></div>}
                 {admin && !sel.client_id && !locked && clients.length>0 && <select className={inp} defaultValue="" onChange={async e=>{if(!e.target.value)return;try{setSel(await (await jpost(`/invoices/${sel.id}/assign`,{client_id:Number(e.target.value),revision:sel.revision})).json());await load();}catch(e:any){setMsg(e.message);}}}><option value="">Dodeli obstoječi račun poslovni stranki</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>}
                 {documentKind==="racun"&&canApprove&&sel.client_id&&<div className="rounded-lg border border-slate-200 p-3 space-y-2 dark:border-slate-700"><label className={lbl}>Interni predlog konta (ni knjiženje)</label><input className={inp} inputMode="numeric" maxLength={12} value={String(d.interni_konto||"")} disabled={locked||busy} onChange={e=>{setDirty(true);setSel({...sel,data:set(d,"interni_konto",e.target.value.replace(/[^0-9]/g,""))});setPrev(null);}}/><p className="text-xs text-slate-500">Ročni računovodski predlog za ta račun. Ne pošilja se v Minimax.</p></div>}
-                {documentKind==="racun"&&canEdit&&!locked&&hints.some(h=>h.invoiceId===sel.id&&h.revision===sel.revision)&&<div className="rounded-lg border border-blue-200 p-3 space-y-2"><h3 className="font-semibold">Predlogi iz potrjenih računov istega dobavitelja</h3><p className="text-xs text-slate-500">Predlog ni dokaz za trenutni račun. Preveri original; nič se ne spremeni samodejno.</p>{hints.filter(h=>h.invoiceId===sel.id&&h.revision===sel.revision&&(h.field!=="interni_konto"||canApprove)).map(h=><div key={h.field} className="flex flex-wrap gap-2 items-center text-sm"><span>{FIELDS.find(([p])=>p===h.field)?.[1]||"Interni konto"}: <b>{h.value}</b> · {h.samples} potrjenih računov</span><button className={btnS} disabled={busy} onClick={()=>{setSel({...sel,data:set(d,h.field,h.value)});setDirty(true);setPrev(null);setHints(old=>old.filter(x=>x.field!==h.field));}}>Uporabi predlog</button></div>)}</div>}
+                {documentKind==="racun"&&canEdit&&!locked&&hints.some(h=>h.invoiceId===sel.id&&h.revision===sel.revision)&&<div className="rounded-lg border border-teal-200 p-3 space-y-2"><h3 className="font-semibold">Predlogi iz potrjenih računov istega dobavitelja</h3><p className="text-xs text-slate-500">Predlog ni dokaz za trenutni račun. Preveri original; nič se ne spremeni samodejno.</p>{hints.filter(h=>h.invoiceId===sel.id&&h.revision===sel.revision&&(h.field!=="interni_konto"||canApprove)).map(h=><div key={h.field} className="flex flex-wrap gap-2 items-center text-sm"><span>{FIELDS.find(([p])=>p===h.field)?.[1]||"Interni konto"}: <b>{h.value}</b> · {h.samples} potrjenih računov</span><button className={btnS} disabled={busy} onClick={()=>{setSel({...sel,data:set(d,h.field,h.value)});setDirty(true);setPrev(null);setHints(old=>old.filter(x=>x.field!==h.field));}}>Uporabi predlog</button></div>)}</div>}
                 <label className="block max-w-xs">Vrsta dokumenta
                   <select className={inp} value={documentKind} disabled={locked||busy} onChange={e=>{
                     setSel({...sel,data:{...d,vrsta_dokumenta:e.target.value}});
@@ -1012,10 +1000,10 @@ export default function App() {
                     {needPartner && !blocked && (
                       <div className="space-y-2">
                         {(stranka?.kandidati || []).map((c: any) => (
-                          <label key={c.CustomerId} className={`flex cursor-pointer items-start gap-3 rounded-xl border bg-white p-3 text-sm dark:bg-slate-900 ${choice.id === c.CustomerId ? "border-blue-500 ring-2 ring-blue-500/20" : "border-slate-200 dark:border-slate-700"}`}>
+                          <label key={c.CustomerId} className={`flex cursor-pointer items-start gap-3 rounded-xl border bg-white p-3 text-sm dark:bg-slate-900 ${choice.id === c.CustomerId ? "border-teal-500 ring-2 ring-teal-500/20" : "border-slate-200 dark:border-slate-700"}`}>
                             <input type="radio" name="st" className="mt-1" checked={choice.id === c.CustomerId} onChange={() => setChoice({ create: false, id: c.CustomerId })} />
                             <span>Uporabi obstoječo: <b>{c.Name}</b> <span className="text-slate-500">({c.TaxNumber || "brez dav. št."}, {c.City})</span></span></label>))}
-                        <label className={`flex cursor-pointer items-start gap-3 rounded-xl border bg-white p-3 text-sm dark:bg-slate-900 ${choice.create ? "border-blue-500 ring-2 ring-blue-500/20" : "border-slate-200 dark:border-slate-700"}`}>
+                        <label className={`flex cursor-pointer items-start gap-3 rounded-xl border bg-white p-3 text-sm dark:bg-slate-900 ${choice.create ? "border-teal-500 ring-2 ring-teal-500/20" : "border-slate-200 dark:border-slate-700"}`}>
                           <input type="radio" name="st" className="mt-1" checked={choice.create} onChange={() => setChoice({ create: true, id: null })} />
                           <span>Ustvari novo stranko v Minimaxu <span className="text-slate-500">(po davčni številki)</span></span></label>
                       </div>)}

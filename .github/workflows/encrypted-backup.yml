@@ -1,0 +1,39 @@
+name: Šifrirana kopija PostgreSQL
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 2 * * *'
+permissions:
+  contents: read
+jobs:
+  backup:
+    if: vars.ENABLE_DB_BACKUP == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y age
+      - name: Dump, verify archive and encrypt
+        env:
+          PGHOST: ${{ secrets.BACKUP_PGHOST }}
+          PGDATABASE: ${{ secrets.BACKUP_PGDATABASE }}
+          PGUSER: ${{ secrets.BACKUP_PGUSER }}
+          PGPASSWORD: ${{ secrets.BACKUP_PGPASSWORD }}
+          RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/scripts:/scripts:ro" -v "$dir:/backup" \
+            -e PGHOST -e PGDATABASE -e PGUSER -e PGPASSWORD -e PGSSLMODE=verify-full \
+            -e PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt postgres:18 sh /scripts/backup-postgres.sh /backup
+          age -r "$RECIPIENT" -o database.dump.age "$dir"/*.dump
+      - uses: actions/upload-artifact@v4
+        with:
+          name: racun-${{ github.run_id }}
+          path: database.dump.age
+          retention-days: 14
+          if-no-files-found: error

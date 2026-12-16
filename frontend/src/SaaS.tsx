@@ -1,3 +1,4 @@
+import {Code} from "./Recovery"
 import {Wordmark} from "./PortalLayout"
 import {useEffect,useState} from "react"
 
@@ -58,6 +59,7 @@ export function Landing(){
       <input className={field} name="company" required maxLength={200} aria-label="Podjetje" placeholder="Naziv podjetja"/>
       <input className={field} type="email" name="email" required aria-label="E-naslov" placeholder="Službeni e-naslov"/>
       <input className={field} type="password" name="password" required minLength={10} maxLength={256} aria-label="Geslo" placeholder="Geslo (vsaj 10 znakov)"/>
+      {c?.signup&&<Code purpose="trial"/>}
       <button className={button} disabled={!c?.signup}>{c?.signup?"Začni preizkus":"Registracija trenutno ni odprta"}</button><p role="alert">{err}</p></form>
     </section>
     <footer className="py-8 border-t"><b>Pravni osnutki za pregled pred komercialno uporabo</b>{legal.map(([t,d])=><details key={t} className="py-2"><summary className="cursor-pointer">{t}</summary>{d}</details>)}<p className="mt-6">Program je v lasti družbe Računovodski servis Domen © 2026</p></footer>
@@ -105,6 +107,7 @@ export function Platform(){
   }
   return <main className="p-6 max-w-5xl mx-auto space-y-5 bg-white text-slate-900">
     <h1 className="text-3xl font-bold">Račun AI · Upravljanje platforme</h1>
+    {localStorage.getItem("tok")&&<button className={button} onClick={()=>key(localStorage.getItem("tok")||"")}>Uporabi mojo prijavo z 2FA</button>}
     <input className={field} type="password" placeholder="Ključ lastnika" value={token} onChange={e=>{key(e.target.value);show(undefined)}}/>
     <button className={button} onClick={()=>load()}>Prikaži pregled</button> {message}
     {data&&<><h2>Testni promet · {eur(data.test_cents)} · OCR {data.worker?"deluje":"ni aktiven"}</h2>

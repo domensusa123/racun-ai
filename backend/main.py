@@ -35,6 +35,8 @@ engine = create_engine(DB_URL, pool_pre_ping=True)
 SessionLocal, Base = sessionmaker(engine), declarative_base()
 
 
+import verification
+from fastapi import BackgroundTasks
 import billing
 import tenancy
 tenancy.install(SessionLocal)
@@ -173,6 +175,8 @@ def migrate():
             for name, ddl in columns.items():
                 if name not in existing: conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_invoices_client_id ON invoices(client_id)"))
+        verification.Base.metadata.create_all(conn)
+        conn.execute(text("CREATE TABLE IF NOT EXISTS trial_claims (identity_hash VARCHAR(64) PRIMARY KEY)"))
         billing.migrate(conn)
         tenancy.constraints(conn)
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_clients_org_tax ON clients(org_id,tax)"))
@@ -345,8 +349,54 @@ def register_client(b: ClientRegistration, request: Request, s=Depends(db)):
     return token(user)
 
 
+class CodeRequest(BaseModel):
+    purpose:str=Field(pattern="^(trial|reset)$")
+    email:str=Field(max_length=254)
+
+
+class TrialRegistration(ClientRegistration):
+    verification:str=Field(pattern="^[0-9]{10}$")
+
+
+class Recovery(BaseModel):
+    email:str=Field(max_length=254)
+    verification:str=Field(pattern="^[0-9]{10}$")
+    password:str=Field(min_length=12,max_length=256)
+
+
+@app.post("/api/auth/code",status_code=202)
+def email_code(b:CodeRequest,request:Request,tasks:BackgroundTasks,s=Depends(db)):
+    throttle(request)
+    if not verification.ready() or (b.purpose=="trial" and os.getenv("TRIAL_SIGNUP")!="1"):
+        raise HTTPException(503,"Pošiljanje kod trenutno ni na voljo.")
+    email=verification.address(b.email)
+    verification.limit(s,"send:"+verification.canonical(email),3,900)
+    user=s.query(User).filter_by(email=email).first()
+    if (b.purpose=="trial" and not user) or (b.purpose=="reset" and user and user.active):
+        code=verification.issue(s,email,b.purpose,user.session_version if user else None)
+        tasks.add_task(verification.deliver,email,b.purpose,code)
+    return {"ok":True}
+
+
+@app.post("/api/auth/recover")
+def recover(b:Recovery,request:Request,s=Depends(db)):
+    throttle(request)
+    email=verification.address(b.email)
+    verification.limit(s,"guess:"+email,6,900)
+    user=s.query(User).filter_by(email=email,active=True).with_for_update().first()
+    if not user: raise HTTPException(400,"Koda je neveljavna ali je potekla.")
+    verification.consume(s,email,"reset",b.verification,user.session_version)
+    tenancy.set_scope(s,user.org_id)
+    user.pw=hpw(b.password)
+    user.password_change=False
+    user.session_version+=1
+    audit(s,user,"geslo_obnovljeno")
+    s.commit()
+    return {"ok":True}
+
+
 @app.post("/api/auth/trial",status_code=201)
-def trial(b:ClientRegistration,request:Request,s=Depends(db)):
+def trial(b:TrialRegistration,request:Request,s=Depends(db)):
     throttle(request)
     if os.getenv("TRIAL_SIGNUP","0")!="1": raise HTTPException(403,"Preizkusi trenutno niso na voljo.")
     email=b.email.strip().lower()
@@ -354,8 +404,13 @@ def trial(b:ClientRegistration,request:Request,s=Depends(db)):
         raise HTTPException(400,"Preveri naziv in e-naslov.")
     if email==os.getenv("ADMIN_EMAIL","").strip().lower():
         raise HTTPException(409,"Registracija ni mogoča.")
+    verification.limit(s,"guess:"+email,6,900)
+    verification.limit(s,"signup:"+str(request.client.host if request.client else "unknown"),5,86400)
+    verification.consume(s,email,"trial",b.verification)
     org=Organization(name=b.company.strip())
     try:
+        s.execute(text("INSERT INTO trial_claims(identity_hash) VALUES (:key)"),
+                  {"key":verification.sign(verification.canonical(email))})
         s.add(org)
         s.flush()
         billing.start(s,org.id)
@@ -1759,7 +1814,7 @@ def export_xlsx(u=Depends(me),s=Depends(db)):
 
 @app.get("/api/plans")
 def plans(s=Depends(db)):
-    return {"signup":os.getenv("TRIAL_SIGNUP","0")=="1","plans":s.query(billing.Plan).order_by(billing.Plan.cents.asc().nullslast()).all(),
+    return {"signup":verification.ready() and os.getenv("TRIAL_SIGNUP","0")=="1","plans":s.query(billing.Plan).order_by(billing.Plan.cents.asc().nullslast()).all(),
             "contact":os.getenv("CONTACT_EMAIL",""),"test":os.getenv("TEST_BILLING")=="1"}
 
 
@@ -1928,6 +1983,15 @@ async def webhook(request:Request,timestamp:int=Header(),signature:str=Header(),
 
 
 def owner(request:Request,authorization:str=Header("")):
+    owner_id=os.getenv("PLATFORM_OWNER_ID","")
+    if owner_id.isdecimal() and authorization.startswith("Bearer "):
+        with SessionLocal() as auth:
+            try:
+                user=authenticated_user(request,authorization,auth)
+                if user.id==int(owner_id) and user.org_id==1 and user.role=="admin" and user.totp_secret:
+                    return
+            except HTTPException:
+                pass
     secret=os.getenv("PLATFORM_TOKEN","")
     if len(secret)<40 or not hmac.compare_digest(authorization.encode(),("Bearer "+secret).encode()):
         throttle(request)

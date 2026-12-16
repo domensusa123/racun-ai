@@ -526,6 +526,7 @@ export default function App() {
             {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
             <div className="flex flex-wrap gap-2">
               <button type="submit" className={btnP}>{challenge?"Spremeni geslo in nadaljuj":"Prijava"}</button>
+              <a className={btnS} href="/?recover">Pozabljeno geslo</a>
               {challenge&&<button type="button" className={btnS} onClick={()=>{setChallenge("");setNewPassword("");setMsg("");}}>Nazaj na prijavo</button>}
             </div>
           </form>

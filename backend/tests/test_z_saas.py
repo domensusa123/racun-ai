@@ -7,10 +7,15 @@ class SaaS(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(main.os.environ,TRIAL_SIGNUP="1"))
         main._attempts.clear()
+        with main.SessionLocal() as s:
+            s.query(main.verification.Bucket).delete()
+            s.commit()
         self.api = TestClient(main.app)
 
     def trial(self, name):
-        response = self.api.post("/api/auth/trial",json=dict(company=name,email=name+"@example.test",password="test-only-demo"))
+        with main.SessionLocal() as s:
+            code=main.verification.issue(s,name+"@example.test","trial")
+        response = self.api.post("/api/auth/trial",json=dict(verification=code,company=name,email=name+"@example.test",password="test-only-demo"))
         self.assertEqual(response.status_code,201,response.text)
         return {"Authorization":"Bearer "+response.json()["token"]}
 
@@ -171,3 +176,18 @@ class SaaS(unittest.TestCase):
         self.assertTrue(self.api.put("/api/settings",headers=a,json=change).is_success)
         self.assertEqual(self.api.get("/api/settings",headers=a).json(),change)
         self.assertEqual(self.api.get("/api/settings",headers=b).json()["name"],"right")
+
+    @patch.object(main.verification,"ready",return_value=True)
+    @patch.object(main.verification,"deliver")
+    def test_mail(self,send,ready):
+        email="verified@example.test"
+        payload=dict(email=email,company="Demo",password="test-only-code1")
+        self.assertEqual(self.api.post("/api/auth/trial",json=payload).status_code,422)
+        for purpose,url in [("trial","trial"),("reset","recover")]:
+            self.assertTrue(self.api.post("/api/auth/code",json=dict(email=email,purpose=purpose)).is_success)
+            payload["verification"]=send.call_args.args[2]
+            response=self.api.post("/api/auth/"+url,json=payload)
+            self.assertTrue(response.is_success,response.text)
+            if purpose=="trial": headers={"Authorization":"Bearer "+response.json()["token"]}
+            self.assertEqual(self.api.post("/api/auth/"+url,json=payload).status_code,400)
+        self.assertEqual(self.api.get("/api/me",headers=headers).status_code,401)

@@ -1,3 +1,4 @@
+import {Wordmark} from "./PortalLayout"
 import {useEffect,useState} from "react"
 
 const button="inline-block rounded-xl px-5 py-3 bg-[#102c49] text-white font-semibold hover:bg-blue-800"
@@ -23,7 +24,7 @@ export function Landing(){
   const [err,set]=useState("")
   return <div className="bg-[#f4f7f8] text-[#102c49] min-h-screen">
     <main className="max-w-6xl mx-auto px-6">
-    <header className="flex items-center justify-between py-6"><strong className="text-2xl tracking-tight">Račun <span className="text-teal-700">AI</span></strong>
+    <header className="flex items-center justify-between py-6"><Wordmark/>
     <nav className="hidden sm:flex gap-7"><a href="#cenik">Cenik</a><a href="#faq">Vprašanja</a><a href="#kontakt">Kontakt</a></nav><a className={button} href="?login">Prijava →</a></header>
     <section className="grid lg:grid-cols-2 gap-10 items-center py-14 lg:py-24">
       <div><p className="text-teal-700 text-sm font-bold tracking-widest">ZA RAČUNOVODSKE SERVISE IN PODJETJA</p>
@@ -76,7 +77,7 @@ export function Credits({token,admin}:{token:string,admin:boolean}){
   }
   useEffect(()=>{void refresh();const id=setInterval(refresh,60000);return ()=>clearInterval(id)},[token])
   if(!s)return null
-  return <details onToggle={e=>{if(e.currentTarget.open)void refresh()}} className="bg-white rounded-xl border p-4 text-slate-800">
+  return <details onToggle={e=>{if(e.currentTarget.open)void refresh()}} className="bg-white rounded-2xl border p-5 text-[#102c49]">
     <summary className="cursor-pointer font-semibold">AI krediti · {s.used} / {s.quota} · Preostane {s.remaining} {s.warning>0&&<span className="text-orange-700"> · Poraba ≥ {s.warning} %</span>}</summary>
     <p className="my-3">{s.plan} · {s.status} · Konec obdobja {new Date(s.until+"Z").toLocaleDateString("sl-SI")}</p>
     {admin&&c?.test&&<div className="flex flex-wrap gap-2 items-center"><b>TEST · brez plačila</b>{["START","BUSINESS","PRO","cancel"].map(action=><button key={action} className={button} onClick={async()=>{
@@ -148,13 +149,14 @@ export function Inbox({token,accounts}:{token:string,accounts?:{id:number,email:
     const timer=setInterval(load,20000)
     return ()=>{alive=false;clearInterval(timer)}
   },[token,id,version])
-  return <section className="space-y-3 rounded-xl border p-5 bg-white text-slate-900">
-    <h2 className="font-bold">Sporočila {rows.length>0&&"· "+rows.length}</h2>
+  return <section className="flex flex-col gap-3 portal-panel rounded-2xl border p-5 bg-white text-[#102c49]">
+    <h2 className="text-lg font-bold">Sporočila {rows.length>0&&"· "+rows.length}</h2>
     {accounts&&<select className={field} value={id} onChange={e=>{set([]);write("");select(e.target.value)}}>
       <option value="">Izberi račun stranke</option>
       {accounts.filter(a=>a.active&&a.role==="stranka"&&a.clients.length===1).map(a=><option key={a.id} value={a.id}>{a.email}</option>)}
     </select>}
-    {id&&<><div className="max-h-64 overflow-auto space-y-2" aria-live="polite">
+    {id&&<><div className="flex-1 max-h-64 overflow-auto space-y-2" aria-live="polite">
+      {!rows.length&&!error&&<p className="text-slate-500 text-sm">{accounts?"Tukaj lahko pišete izbrani stranki.":"Tukaj lahko pošljete sporočilo računovodji."}</p>}
       {rows.map(m=><div key={m.id} className={"p-3 rounded-lg whitespace-pre-wrap break-words "+(m.client?"bg-slate-100":"bg-teal-50")}>
         <small className="block font-semibold">{m.client?"Stranka":"Računovodstvo"} · {new Date(m.created+"Z").toLocaleString("sl-SI")}</small>{m.body}
       </div>)}

@@ -191,3 +191,42 @@ class SaaS(unittest.TestCase):
             if purpose=="trial": headers={"Authorization":"Bearer "+response.json()["token"]}
             self.assertEqual(self.api.post("/api/auth/"+url,json=payload).status_code,400)
         self.assertEqual(self.api.get("/api/me",headers=headers).status_code,401)
+
+    def test_scans(self):
+        import scan,io
+        from PIL import Image,ImageDraw
+        self.assertEqual(scan.boundaries(["Račun št. 123","Račun št. 123","Invoice No. A-88","Terms"]),[3])
+        self.assertTrue(any("Nizko" in x for x in main.document_warnings({"ocr_polja":{"sklic":{"zaupanje":"nizko"}}})))
+        image=Image.new("RGB",(500,700),"black")
+        ImageDraw.Draw(image).polygon([(50,60),(450,25),(420,650),(60,620)],"white")
+        stream=io.BytesIO()
+        image.save(stream,"JPEG")
+        h=self.trial("scan")
+        r=self.api.post("/api/scan/photo",files={"file":("a.jpg",stream.getvalue())},headers=h)
+        self.assertEqual(r.status_code,200,r.text[:60] if not r.is_success else "")
+        self.assertLess(Image.open(io.BytesIO(r.content)).width,500)
+
+    def test_portal_archive(self):
+        self.trial("archiveportal")
+        with main.SessionLocal() as s:
+            org=s.query(main.User).filter_by(email="archiveportal@example.test").one().org_id
+            c=main.ClientCompany(org_id=org,name="A",tax="4000")
+            x,y=[main.User(org_id=org,role="stranka",email=n+"@example.test") for n in ("archive1","archive2")]
+            s.add_all([c,x,y])
+            s.flush()
+            ids=[]
+            for user in (x,y):
+                s.add(main.Assignment(org_id=org,user_id=user.id,client_id=c.id))
+                i=main.Invoice(org_id=org,user_id=user.id,client_id=c.id,status="pregled",filename="a.pdf",
+                    data={"vrsta_dokumenta":"dokument"},mime="application/pdf",file=b"%PDF-1.4 test")
+                s.add(i)
+                s.flush()
+                ids.append(i.id)
+            s.commit()
+            h={"Authorization":"Bearer "+main.token(x)["token"]}
+        snapshot=self.api.get("/api/portal",headers=h).json()
+        self.assertEqual(snapshot["months"][0]["total"],1)
+        self.assertEqual(snapshot["count"],1)
+        for selection,status in [([ids[0]],200),(ids,404)]:
+            r=self.api.post("/api/portal/export-batch",json={"ids":selection},headers=h)
+            self.assertEqual(r.status_code,status)

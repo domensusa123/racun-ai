@@ -1,3 +1,4 @@
+import {Camera} from "./Camera"
 import {Inbox} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { useEffect, useState } from "react";
@@ -5,7 +6,7 @@ import {Wordmark,PortalHeader,Summary,UploadMark} from "./PortalLayout"
 import { inp as field, btnP as button, btnS, card } from "./uiStyles";
 
 type PortalDocument = {id:number; filename:string; created:string; kind:string|null; status:string; delivery:string|null};
-type Snapshot = {company:string; connected:boolean; pending?:boolean; documents:PortalDocument[]};
+type Snapshot = {months?:{month:string,total:number}[];count?:number;company:string; connected:boolean; pending?:boolean; documents:PortalDocument[]};
 const labels: Record<string,string> = {
   racun:"Račun", dokument:"Dokument", bancni_izpisek:"Bančni izpisek",
   neznano:"Vrsta potrebuje pregled", ocr_caka:"Čaka na obdelavo",
@@ -35,17 +36,20 @@ export default function ClientPortal() {
   const [picked,setPicked]=useState("")
   const [busy,setBusy] = useState(false);
   const [month,setMonth] = useState("");
+  const [page,setPage]=useState(0)
+  const [selected,choose]=useState<number[]>([])
+  const path="/portal?month="+encodeURIComponent(month)+"&page="+page
   const [kind,setKind] = useState("");
   const [status,setStatus] = useState("");
   const [message,setMessage] = useState("");
-  const refresh = async (value:string) => setSnapshot(await request("/portal",value));
+  const refresh = async (value:string) => setSnapshot(await request(path,value));
 
   useEffect(()=>{
     if (!token) return;
     let active = true;
     const poll = async () => {
       try {
-        const value = await request("/portal",token);
+        const value = await request(path,token);
         if (active) setSnapshot(value);
       } catch (error) {
         if (active) {
@@ -60,7 +64,7 @@ export default function ClientPortal() {
     void poll();
     const timer = window.setInterval(poll, 8000);
     return ()=>{active=false; window.clearInterval(timer);};
-  },[token]);
+  },[token,path]);
 
   const action = async (run:()=>Promise<void>) => {
     setBusy(true);
@@ -155,18 +159,22 @@ export default function ClientPortal() {
             </label>
             <button className={button} disabled={busy}>{busy?"Počakajte …":"Naloži dokumente"}</button>
           </form>
+          <Camera token={token} disabled={busy} submit={file=>uploadFiles([file])}/>
         </section>
         <div id="sporocila" className="min-w-0"><Inbox key={token} token={token}/></div>
         </div>
         <section id="dokumenti" className={`${card} space-y-4 p-5`}>
+          <div className="flex flex-wrap gap-2">
+            {snapshot.months?.map(m=><button key={m.month} className={m.month===month?button:btnS} onClick={()=>{setPage(0);setMonth(month===m.month?"":m.month);choose([])}}>{m.month} · {m.total}</button>)}
+          </div>
           <h2 className="text-lg font-semibold">Dokumenti podjetja <span className="ml-2 text-sm text-teal-700 bg-teal-50 rounded-full px-3 py-1">{rows.length}</span></h2>
           <div className="grid gap-3 sm:grid-cols-3">
-            <label className="text-sm">Mesec nalaganja<input className={field} type="month" value={month} onChange={event=>setMonth(event.target.value)}/></label>
-            <label className="text-sm">Vrsta<select className={field} value={kind} onChange={event=>setKind(event.target.value)}>
+            <label className="text-sm">Mesec nalaganja<input className={field} type="month" value={month} onChange={event=>{setMonth(event.target.value);setPage(0);choose([])}}/></label>
+            <label className="text-sm">Vrsta<select className={field} value={kind} onChange={event=>{setKind(event.target.value);choose([])}}>
               <option value="">Vse vrste</option>
               {["racun","bancni_izpisek","dokument","neznano"].map(key=><option key={key} value={key}>{labels[key]}</option>)}
             </select></label>
-            <label className="text-sm">Status<select className={field} value={status} onChange={event=>setStatus(event.target.value)}>
+            <label className="text-sm">Status<select className={field} value={status} onChange={event=>{setStatus(event.target.value);choose([])}}>
               <option value="">Vsi statusi</option>
               {["ocr_caka","obdelava","pregled","potrjen","ocr_napaka","ok","draft","pending","error","unknown","arhiviran"].map(key=><option key={key} value={key}>{labels[key]}</option>)}
             </select></label>
@@ -174,8 +182,23 @@ export default function ClientPortal() {
           {snapshot.connected
             ? <label className="block">Naziv podjetja za oddajo računa v Minimax<input className={field} value={company} maxLength={200} onChange={event=>setCompany(event.target.value)} placeholder={snapshot.company}/></label>
             : null}
+          <div className="flex flex-wrap gap-2 items-center">
+            <button className={btnS} onClick={()=>choose(rows.filter(r=>r.status!=="arhiviran"&&r.kind).map(r=>r.id))}>Izberi na strani</button>
+            <button className={btnS} onClick={()=>choose([])}>Počisti</button>
+            <button className={button} disabled={busy||!selected.length} onClick={()=>action(async()=>{
+              const r=await fetch("/api/portal/export-batch",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({ids:selected})})
+              if(!r.ok)throw Error("Prenos ni uspel. Preveri stanje dokumentov.")
+              const a=document.createElement("a")
+              a.href=URL.createObjectURL(await r.blob());a.download="dokumenti.zip";a.click()
+              setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+            })}>Prenesi ZIP ({selected.length})</button>
+            <button className={btnS} disabled={!page} onClick={()=>{choose([]);setPage(page-1)}}>Prejšnja</button>
+            {page+1}
+            <button className={btnS} disabled={(page+1)*100>=(snapshot.count??0)} onClick={()=>{choose([]);setPage(page+1)}}>Naslednja</button>
+          </div>
           <ul className="divide-y divide-slate-200 dark:divide-slate-800">
             {rows.map(doc=><li className="flex flex-wrap items-center justify-between gap-3 py-3" key={doc.id}>
+              <input aria-label={"Izberi "+doc.filename} type="checkbox" disabled={!doc.kind||doc.status==="arhiviran"} checked={selected.includes(doc.id)} onChange={e=>choose(e.target.checked?[...selected,doc.id]:selected.filter(i=>i!==doc.id))}/>
               <div className="flex-1 min-w-40"><p className="break-all font-medium">{doc.filename}</p><p className="text-sm text-slate-600 dark:text-slate-300">{doc.kind&&labels[doc.kind]}</p><time className="text-xs text-slate-500" dateTime={doc.created+"Z"}>{new Date(doc.created+"Z").toLocaleString("sl-SI",{timeZone:"Europe/Ljubljana"})}</time></div>
               <span className={`text-xs font-semibold px-3 py-1.5 rounded-full ${["error","ocr_napaka"].includes(docStatus(doc))?"bg-rose-50 text-rose-800":["ok","potrjen"].includes(docStatus(doc))?"bg-lime-100 text-lime-900":"bg-teal-50 text-teal-800"}`}>{labels[docStatus(doc)]||"Naloženo"}</span>
               {doc.kind && doc.kind !== "neznano" && <button className={btnS} disabled={busy} onClick={()=>void action(async()=>{

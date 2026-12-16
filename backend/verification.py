@@ -63,7 +63,7 @@ def deliver(email,purpose,code):
     message=EmailMessage()
     message["From"]=os.environ["SMTP_FROM"]
     message["To"]=email
-    action="potrditev e-naslova" if purpose=="trial" else "ponastavitev gesla"
+    action="potrditev e-naslova" if purpose!="reset" else "ponastavitev gesla"
     message["Subject"]="Račun AI · "+action
     message.set_content(f"Koda za {action} je {code}. Velja 15 minut. Ne delite je z nikomer. Če zahteve niste poslali vi, sporočilo prezrite.")
     with smtplib.SMTP_SSL(os.environ["SMTP_HOST"],int(os.getenv("SMTP_PORT","465")),

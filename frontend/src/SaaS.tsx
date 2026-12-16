@@ -58,7 +58,7 @@ export function Landing(){
       {trial&&<p>{trial.days} dni · {trial.quota} dokumentov · brez kartice</p>}
       <input className={field} name="company" required maxLength={200} aria-label="Podjetje" placeholder="Naziv podjetja"/>
       <input className={field} type="email" name="email" required aria-label="E-naslov" placeholder="Službeni e-naslov"/>
-      <input className={field} type="password" name="password" required minLength={10} maxLength={256} aria-label="Geslo" placeholder="Geslo (vsaj 10 znakov)"/>
+      <input className={field} type="password" name="password" required minLength={12} maxLength={256} aria-label="Geslo" placeholder="Geslo (vsaj 12 znakov)"/>
       {c?.signup&&<Code purpose="trial"/>}
       <button className={button} disabled={!c?.signup}>{c?.signup?"Začni preizkus":"Registracija trenutno ni odprta"}</button><p role="alert">{err}</p></form>
     </section>

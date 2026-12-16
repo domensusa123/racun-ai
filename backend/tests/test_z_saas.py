@@ -298,3 +298,33 @@ class SaaS(unittest.TestCase):
         r=self.api.post("/api/clients",headers=h,json=dict(name="Shop",tax="49001122"))
         self.assertTrue(r.is_success,r.text)
         self.assertNotEqual(info["version"],self.api.get(path,headers=h).json()["version"])
+
+    def test_owner_requires_second_factor(self):
+        with main.SessionLocal() as s:
+            user=main.User(email="trusted@example.test",role="admin",org_id=1)
+            s.add(user)
+            s.flush()
+            uid=user.id
+            s.commit()
+            h={"Authorization":"Bearer "+main.token(user)["token"]}
+            with patch.dict(main.os.environ,PLATFORM_OWNER_ID=str(uid)):
+                self.assertEqual(self.api.get("/api/platform",headers=h).status_code,403)
+                user.totp_secret="test-enrollment"
+                user.session_version+=1
+                s.commit()
+                self.assertEqual(self.api.get("/api/platform",headers=h).status_code,403)
+                h={"Authorization":"Bearer "+main.token(user)["token"]}
+                result=self.api.get("/api/platform",headers=h)
+                self.assertTrue(result.is_success)
+                self.assertNotIn("trusted@example.test",result.text)
+
+    @patch.object(main.verification,"ready",return_value=True)
+    @patch.object(main.verification,"deliver")
+    def test_trial_alias_and_purpose(self,send,ready):
+        self.trial("alias")
+        email="alias+again@example.test"
+        payload=dict(email=email,password="synthetic-code-1",company="Alias")
+        self.api.post("/api/auth/code",json=dict(email=email,purpose="trial"))
+        payload["verification"]=send.call_args.args[2]
+        self.assertEqual(self.api.post("/api/auth/register-client",json=payload).status_code,400)
+        self.assertEqual(self.api.post("/api/auth/trial",json=payload).status_code,409)

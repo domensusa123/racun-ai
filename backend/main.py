@@ -367,8 +367,12 @@ class ClientRegistration(BaseModel):
     company: str = Field(min_length=1, max_length=200)
 
 
+class VerifiedClient(ClientRegistration):
+    verification:str=Field(pattern="^[0-9]{10}$")
+
+
 @app.post("/api/auth/register-client", status_code=201)
-def register_client(b: ClientRegistration, request: Request, s=Depends(db)):
+def register_client(b: VerifiedClient, request: Request, s=Depends(db)):
     throttle(request)
     email = b.email.strip().lower()
     company = " ".join(b.company.split())
@@ -377,6 +381,8 @@ def register_client(b: ClientRegistration, request: Request, s=Depends(db)):
     conflict = "Registracija s tem e-naslovom ni mogoča."
     if email == os.getenv("ADMIN_EMAIL", "").strip().lower():
         raise HTTPException(409, conflict)
+    verification.limit(s,"guess:"+email,6,900)
+    verification.consume(s,email,"client",b.verification)
     user = User(email=email, pw=hpw(b.password), role="stranka", requested_company=company,
                 last_login=datetime.utcnow(), last_seen=datetime.utcnow())
     s.add(user)
@@ -389,12 +395,12 @@ def register_client(b: ClientRegistration, request: Request, s=Depends(db)):
 
 
 class CodeRequest(BaseModel):
-    purpose:str=Field(pattern="^(trial|reset)$")
+    purpose:str=Field(pattern="^(trial|reset|client)$")
     email:str=Field(max_length=254)
 
 
-class TrialRegistration(ClientRegistration):
-    verification:str=Field(pattern="^[0-9]{10}$")
+class TrialRegistration(VerifiedClient):
+    password:str=Field(min_length=12,max_length=256)
 
 
 class Recovery(BaseModel):
@@ -411,7 +417,7 @@ def email_code(b:CodeRequest,request:Request,tasks:BackgroundTasks,s=Depends(db)
     email=verification.address(b.email)
     verification.limit(s,"send:"+verification.canonical(email),3,900)
     user=s.query(User).filter_by(email=email).first()
-    if (b.purpose=="trial" and not user) or (b.purpose=="reset" and user and user.active):
+    if (b.purpose in ("trial","client") and not user) or (b.purpose=="reset" and user and user.active):
         code=verification.issue(s,email,b.purpose,user.session_version if user else None)
         tasks.add_task(verification.deliver,email,b.purpose,code)
     return {"ok":True}
@@ -465,6 +471,7 @@ def trial(b:TrialRegistration,request:Request,s=Depends(db)):
 @app.post("/api/auth/login")
 def login(c: Cred, request: Request, s=Depends(db)):
     throttle(request)
+    verification.limit(s,"login:"+c.email.strip().lower(),12,300)
     u = s.query(User).filter_by(email=c.email.strip().lower()).first()
     if not u:
         raise HTTPException(401,"Napačen e-naslov ali geslo.")
@@ -1979,6 +1986,12 @@ def save_settings(b:Preferences,u=Depends(me),s=Depends(db)):
 def scan_preview(mode:str,file:UploadFile=File(...),u=Depends(authenticated_user)):
     import subprocess,sys
     if u.role not in ("admin","racunovodja","zaposleni","stranka"): raise HTTPException(403)
+    if u.role=="stranka":
+        with SessionLocal() as access:
+            tenancy.set_scope(access,u.org_id)
+            portal_company(access,u)
+    with SessionLocal() as limits:
+        verification.limit(limits,"preview:"+str(u.id),40,300)
     data=file.file.read(MAX_BYTES+1)
     mime=sniff(data)
     if len(data)>MAX_BYTES or not mime or mode!=("pdf" if mime=="application/pdf" else "photo"):

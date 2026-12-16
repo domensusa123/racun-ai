@@ -108,7 +108,7 @@ export function Credits({token,admin}:{token:string,admin:boolean}){
 type Org={revenue:number,expenses:number,incomplete:boolean,blocked:boolean,id:number,name:string,plan:string,users:number,status:string,errors:number,used:number,usd:number|null,quota:number|null}
 export function Platform(){
   const [token,key]=useState(""),[message,set]=useState("")
-  const [data,show]=useState<{month:string,rate:number,revenue:number,worker:boolean,accounts:{id:number,role:string,org:number,active:boolean}[],organizations:Org[],events:{action:string,created:string}[],test_cents:number}>()
+  const [data,show]=useState<{errors:{status:number,time:string,route:string}[],month:string,rate:number,revenue:number,worker:boolean,accounts:{id:number,role:string,org:number,active:boolean}[],organizations:Org[],events:{action:string,created:string}[],test_cents:number}>()
   const c=useCatalog()
   async function load(target="",body?:object){
     try{
@@ -124,6 +124,9 @@ export function Platform(){
     <input className={field} type="password" placeholder="Ključ lastnika" value={token} onChange={e=>{key(e.target.value);show(undefined)}}/>
     <button className={button} onClick={()=>load()}>Prikaži pregled</button> {message}
     {data&&<><h2>Testni promet · {eur(data.test_cents)} · OCR {data.worker?"deluje":"ni aktiven"}</h2>
+    <details><summary>Napake 5xx trenutnega procesa · {data.errors.length}</summary>
+      {data.errors.map((e,i)=><p key={i}>{e.time} UTC · {e.status} · {e.route}</p>)}
+    </details>
     <p>{data.month} · Plačani računi {eur(data.revenue)} · 1 USD = {data.rate} EUR</p>
     <p className="text-sm">Ocena preostanka odšteje AI in vnesene stroške. Preverite tečaj, davke, provizije in morebitna vračila.</p>
     {c&&c.stripe!=="off"&&<form className="space-y-2" onSubmit={e=>{

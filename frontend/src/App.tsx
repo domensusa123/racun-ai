@@ -246,14 +246,16 @@ export default function App() {
   const saveOwnName = async () => { if (!ownName.trim() || savingName) return; setSavingName(true);setMsg("");try { const p = await (await jpost("/me/name",{display_name:ownName},"PUT")).json();setProfile(p);setOwnName("");await load(); } catch(e:any) {setMsg(e.message);} finally {setSavingName(false);} };
   useEffect(() => {
     if(!tok || busy)return;
-    let cancelled=false,running=false;
+    let cancelled=false,running=false,version="";
     const refresh=async()=>{
       if(cancelled || running || document.visibilityState!=="visible")return;
       running=true; const generation=++syncGeneration.current;
       try {
-        const path=`/workspace?view=${tab}${tab==="audit"&&auditActor?`&actor_id=${encodeURIComponent(auditActor)}`:""}`;
+        const path=`/workspace?since=${version}&view=${tab}${tab==="audit"&&auditActor?`&actor_id=${encodeURIComponent(auditActor)}`:""}`;
         const w=await (await api(path,{cache:"no-store"})).json();
         if(cancelled || generation!==syncGeneration.current)return;
+        version=w.version||""
+        if(w.unchanged){setSyncTime(new Date().toLocaleTimeString("sl-SI"));setSyncError(false);return}
         setProfile(w.profile);setClients(w.clients);setList(w.invoices);setSel(old=>old&&!w.invoices.some((i:Inv)=>i.id===old.id)?null:old);setOverview(w.overview);setTeam(w.team||[]);setDbType(w.database_type||"");
         if(w.events)setEvents(w.events);
         if(w.minimax)setDash((old:any)=>({st:old?.st||{povezano:false,sporocilo:"Preverjanje povezave…"},...w.minimax}));

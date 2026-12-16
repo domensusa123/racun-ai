@@ -201,6 +201,9 @@ def migrate():
         billing.migrate(conn)
         tenancy.constraints(conn)
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_clients_org_tax ON clients(org_id,tax)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_work_org_due ON work_items(org_id,done,due)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_audit_org_id ON audit_logs(org_id,id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_invoice_portal ON invoices(org_id,client_id,user_id,id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_org_status ON invoices(org_id,status,created)"))
         if conn.dialect.name=="postgresql":
             conn.execute(text("ALTER TABLE clients DROP CONSTRAINT IF EXISTS clients_tax_key"))
@@ -217,9 +220,23 @@ app = FastAPI(title="Račun AI")
 _ai_client = None
 
 
+from collections import deque
+_recent_errors=deque(maxlen=50)
+def track_error(request,status):
+    route=getattr(request.scope.get("route"),"path","unknown")
+    _recent_errors.append(dict(time=datetime.utcnow(),status=status,route=route))
+
+
 @app.middleware("http")
 async def private_api_headers(request: Request, call_next):
-    response = await call_next(request)
+    started=time.monotonic()
+    try:
+        response = await call_next(request)
+    except Exception:
+        track_error(request,500)
+        raise
+    if response.status_code>=500:track_error(request,response.status_code)
+    response.headers["Server-Timing"]=f"app;dur={(time.monotonic()-started)*1000:.1f}"
     response.headers["X-Content-Type-Options"] = "nosniff"
     if not request.url.path.startswith(("/docs","/redoc")):
         response.headers["Content-Security-Policy"]=("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -574,6 +591,7 @@ class ResetPassword(BaseModel):
 @app.post("/api/employees/{uid}/reset-password")
 def reset_password(uid:int,b:ResetPassword,u=Depends(me),s=Depends(db)):
     require(u)
+    if str(uid)==os.getenv("PLATFORM_OWNER_ID"): raise HTTPException(409,"Račun lastnika je zaščiten.")
     target=s.get(User,uid)
     if not target: raise HTTPException(404,"Uporabnik ne obstaja.")
     if target.id==u.id: raise HTTPException(400,"Lastnega gesla tu ne ponastavljaj.")
@@ -1600,6 +1618,7 @@ def save_employee(b,s,u,target=None,*,commit=True):
     e=b.email.strip().lower()
     if b.role not in ("admin","racunovodja","pregledovalec","zaposleni","stranka") or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",e): raise HTTPException(400,"Neveljaven e-naslov ali vloga.")
     if (not target or b.password) and len(b.password)<10: raise HTTPException(400,"Geslo mora imeti vsaj 10 znakov.")
+    if target and str(target.id)==os.getenv("PLATFORM_OWNER_ID"): raise HTTPException(409,"Račun lastnika je zaščiten.")
     if target and target.id==u.id: raise HTTPException(400,"Lastnega administratorskega računa tu ne spreminjaj.")
     if u.org_id!=1 and e==os.getenv("ADMIN_EMAIL","").strip().lower(): raise HTTPException(409,"Naslov ni na voljo.")
     if s.query(User).filter(User.email==e,User.id!=(target.id if target else -1)).first(): raise HTTPException(409,"E-naslov že obstaja.")
@@ -1699,6 +1718,7 @@ def edit_employee(uid:int,b:EmployeeIn,u=Depends(me),s=Depends(db)):
     write_lock(s)
     if engine.dialect.name == "sqlite":
         s.execute(text("UPDATE users SET id = id WHERE 0"))
+    if str(uid)==os.getenv("PLATFORM_OWNER_ID"): raise HTTPException(409,"Račun lastnika je zaščiten.")
     target=s.get(User,uid)
     if not target: raise HTTPException(404,"Uporabnik ne obstaja.")
     return save_employee(b,s,u,target)
@@ -1729,6 +1749,7 @@ def set_own_display_name(b:EmployeeName,u=Depends(me),s=Depends(db)):
 @app.put("/api/employees/{uid}/name")
 def edit_employee_name(uid:int,b:EmployeeName,u=Depends(me),s=Depends(db)):
     require(u)
+    if str(uid)==os.getenv("PLATFORM_OWNER_ID"): raise HTTPException(409,"Račun lastnika je zaščiten.")
     target=s.get(User,uid)
     if not target: raise HTTPException(404,"Uporabnik ne obstaja.")
     old=target.display_name
@@ -1808,11 +1829,18 @@ def processing_statistics(u=Depends(me),s=Depends(db),client_id:int|None=None,us
 
 
 @app.get("/api/workspace")
-def workspace(response:Response, view:str="dashboard", actor_id:int|None=None, u=Depends(me),s=Depends(db)):
+def workspace(response:Response, since:str="", view:str="dashboard", actor_id:int|None=None, u=Depends(me),s=Depends(db)):
     # One authorised snapshot for the browser; never fetch original PDF bytes or call Minimax here.
     response.headers["Cache-Control"]="no-store"
+    scope=visible(s,u)
+    versions=scope.with_entities(func.count(Invoice.id),func.max(Invoice.id),func.sum(Invoice.revision)).one()
+    stamp=s.query(func.max(Audit.id),func.count(Audit.id)).one()
+    token_data=(u.org_id,u.id,u.session_version,view,actor_id,versions,stamp,int(time.time()//60))
+    version=hmac.new(SECRET.encode(),repr(token_data).encode(),hashlib.sha256).hexdigest()
+    if since==version:
+        return {"unchanged":True,"version":version}
     rows=list_(u,s)
-    result={"profile":profile(u),"clients":clients(u,s),"invoices":rows,"overview":dashboard_rows(rows),"events":audit_list(u,s,actor_id) if view=="audit" and u.role not in ("racunovodja","zaposleni") else None}
+    result={"version":version,"profile":profile(u),"clients":clients(u,s),"invoices":rows,"overview":dashboard_rows(rows),"events":audit_list(u,s,actor_id) if view=="audit" and u.role not in ("racunovodja","zaposleni") else None}
     if view=="minimax" and u.role=="admin":
         result["minimax"]={"stats":minimax_stats_rows(rows),"hist":mm_history(u,s)}
     if shared(u):
@@ -2261,7 +2289,7 @@ def platform(s=Depends(db)):
     rows=s.query(Organization,B.Subscription,B.Period.used).join(B.Subscription,B.Subscription.org==Organization.id).outerjoin(
         B.Period,(B.Period.org==Organization.id)&(B.Period.end==B.Subscription.until)).all()
     missing=dict(s.query(B.Attempt.org,func.count()).filter(B.Attempt.created>=start,B.Attempt.usd==None).group_by(B.Attempt.org))
-    return {"month":start.strftime("%Y-%m"),"rate":rate,"revenue":sum(revenue.values()),"worker":bool(_queue_thread and _queue_thread.is_alive()),
+    return {"errors":list(_recent_errors),"month":start.strftime("%Y-%m"),"rate":rate,"revenue":sum(revenue.values()),"worker":bool(_queue_thread and _queue_thread.is_alive()),
             "accounts":[dict(id=i,org=o,role=r,active=a) for i,o,r,a in s.query(User.id,User.org_id,User.role,User.active)],
             "organizations":[dict(id=o.id,name=o.name,users=users.get(o.id,0),plan=sub.plan,status=sub.status,
             revenue=revenue.get(o.id,0),incomplete=bool(missing.get(o.id)),blocked=getattr(merchants.get(o.id),"blocked",False),
@@ -2280,6 +2308,7 @@ class AccountState(BaseModel):
 def account_state(uid:int,b:AccountState,s=Depends(db)):
     user=s.query(User).filter_by(id=uid).with_for_update().first()
     if not user: raise HTTPException(404)
+    if str(uid)==os.getenv("PLATFORM_OWNER_ID"): raise HTTPException(409,"Račun lastnika je zaščiten.")
     if user.active!=b.active:
         user.active=b.active
         user.session_version+=1

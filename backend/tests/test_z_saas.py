@@ -289,3 +289,12 @@ class SaaS(unittest.TestCase):
         self.assertEqual(self.api.get("/api/subscription",headers=h).json()["quota"],1050)
         self.assertTrue(self.api.put(path,headers=owner,json=dict(event="B"*24,blocked=True)).is_success)
         self.assertEqual(self.api.get("/api/me",headers=h).status_code,401)
+
+    def test_workspace_version(self):
+        h=self.trial("workspaceversion")
+        info=self.api.get("/api/workspace",headers=h).json()
+        path="/api/workspace?since="+info["version"]
+        self.assertTrue(self.api.get(path,headers=h).json()["unchanged"])
+        r=self.api.post("/api/clients",headers=h,json=dict(name="Shop",tax="49001122"))
+        self.assertTrue(r.is_success,r.text)
+        self.assertNotEqual(info["version"],self.api.get(path,headers=h).json()["version"])

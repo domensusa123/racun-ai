@@ -1,3 +1,62 @@
+# Račun AI · nadaljevanje nadgradnje po PR #9
+
+To poglavje nadomešča starejše podatke o odprtih nalogah in preverjanjih spodaj. Izhodišče je 082fe1c. Aktivacija zunanjih storitev je ločen korak. Izključeni ostajajo pošiljanje brez SMTP, javni preizkusi brez TRIAL_SIGNUP, produkcijska plačila brez izrecne konfiguracije in produkcijske kopije brez nastavitev. V izvorno kodo niso dodani produkcijski ključi. Minimax in eSLOG ostajata nespremenjena.
+
+## Šest področij
+
+1. **Varnost.** Registracija preizkusa in registracija stranke po API zahtevata namensko enkratno 10-mestno kodo. V bazi je HMAC. Koda poteče po 15 minutah, omejene so izdaje, poskusi in preizkusi na IP. Identiteta za preizkus združuje naslove s plus oznakami in pike pri Gmailu. To ne ustavi vseh načinov zlorabe, posebej različnih domen ali naslovov. Obnovitev gesla na /?recover prekliče seje in ohrani 2FA. Za /?platform je dodana možnost obstoječe prijave administratorja organizacije 1 z izrecnim PLATFORM_OWNER_ID in vključenim TOTP. Rezervni PLATFORM_TOKEN deluje neodvisno, zato ga po prehodu odstranite. Izveden je tehnični [pregled zasebnosti](PREGLED-ZASEBNOSTI.md). Pravno mnenje in pregled produkcijskih nastavitev ostajata odprta.
+2. **OCR.** Razdeli PDF v brskalniku dobi predlog začetnih strani na podlagi številk računov iz besedilne plasti. Strežnik izvede pypdf v ločenem procesu z omejitvama časa in pomnilnika. Uporabnik potrdi ali popravi predlog. Za skene brez besedila, šifrirane dokumente, obsežne PDF nad 150 strani ter nepodprte vzorce je potreben ročni vnos. Izboljšana so navodila za tuje izraze, DDV, negativne zneske in izpiske. Velike fotografije imajo manjšo različico za AI. Nezanesljiva polja so poudarjena, nizko zaupanje povzroči opozorilo. Predlogi iz istih potrjenih strank in dobaviteljev so razširjeni na državo in matično številko. Brez treniranja zunanjega modela na podatkih strank. Natančnost na pravih računih in prihranek tokenov nista izmerjena.
+3. **Portal.** Dodani so fotografiranje, poskus samodejne poravnave svetlega papirja na kontrastni podlagi s predogledom in izbiro originala, zadnjih 12 mesecev s podatki, izbira meseca in do 100 dokumentov na stran, skupinski ZIP, logotip servisa ter poizvedbe in pogovor o posameznem dokumentu. Pri izbiri skena se shrani potrjena različica. Fotografija za predogled gre na strežnik. Neuspešna poravnava zahteva pregled uporabnika. Podprti so JPEG, WEBP in PNG.
+4. **Računovodstvo.** Zavihki za vrste dokumentov, Obvestila in roki, razvrščanje po datumih, pregled po podjetju in mesecu, interne naloge ter zahteve strankam. Rok določi servis, zakonski koledar ni uvožen. Administratorski pregled aktivnosti po zaposlenih kaže število dejanj in različnih dokumentov v zadnjih 30 dneh. Zajetih je največ 250 zadnjih postavk s prednostjo odprtih. Gre za obvestila v aplikaciji s periodičnim osveževanjem. Seznam dokumentov se ob nespremenjeni različici ne prenaša ponovno, najmanj enkrat na minuto se obnovi celoten posnetek. Prvi prenos v računovodskem vmesniku še ni strežniško paginiran.
+5. **Lastnik in Stripe.** Upravljanje dostopa organizacij s preklicem sej, dodajanje kreditov do konca obdobja, vnos stroškov, 50 zadnjih napak 5xx trenutnega procesa brez vsebine zahtev, Stripe Checkout, Customer Portal, enkratni odstotni popusti, podpisani dogodki in evidenca plačanih računov z zaščito pred podvajanjem. Prejemki zajemajo samo prejete produkcijske invoice.paid dogodke v tekočem mesecu UTC. Ne vključujejo uskladitve vračil, davkov, sporov in bančnih izplačil. Ročne spremembe naročnine so ločene od Stripe. Nastavitve Stripe Customer Portal omejite na preklic in upravljanje plačilnega sredstva. Spremembe cen že sklenjenih naročnin in sorazmerni poračuni niso avtomatizirani. Pred pravimi plačili so potrebni preverjanje dogodkov na dejanskem Stripe testnem računu, uskladitev neuspelih in zapoznelih plačil ter računovodski pregled.
+6. **Ekonomika.** Lastniški kalkulator uporablja nastavljive tokene, klice na dokument, tarife in dodatne stroške. Mesečna razlika v EUR je plačani bruto promet minus evidentiran strošek modela po USD_TO_EUR minus ročno vneseni drugi stroški. To ni računovodski dobiček. Privzeti tečaj 1 je ilustrativen. Pri 15.000 vhodnih in 3.000 izhodnih tokenih ter enem klicu je strošek 0,06 USD. Pri pariteti brez drugih stroškov je meja za START 331, BUSINESS 831 in PRO 1665 dokumentov. Obstoječih cen in kvot nisem spremenil. Pred prodajo preverite dolg rep dragih računov in omejite obseg ali zvišajte cene. Osnovni vir in drugi scenarij sta spodaj.
+
+## Vklop in povrnitev
+
+- Najprej preverite obnovljivost kopije ter postopek iz spodnjega poglavja. Aditivna migracija ob zagonu ustvari mail_challenges, request_limits, trial_claims, work_items, branding, merchant_accounts, stripe_receipts, credit_bonuses in indekse. Poslovne tabele so vključene v RLS. Pred vrnitvijo stare kode onemogočite registracijo in plačila ter ohranite evidenco dogodkov za uskladitev.
+- Za varno preizkušanje pošte nastavite SMTP_HOST, SMTP_PORT (privzeto 465, implicitni TLS), SMTP_USER, SMTP_PASSWORD in SMTP_FROM. Potrdite prejem testne kode in nastavitev SPF, DKIM in DMARC. Šele nato TRIAL_SIGNUP=1. Zadostnost pošiljanja je odvisna od ponudnika in omejitev Renderjevega paketa. Brez SMTP ostane obstoječa prijava omogočena. Za zunanji odjemalec portala uporabite POST /api/auth/code s purpose client in pri registraciji pošljite verification.
+- Za testni Stripe nastavite APP_ORIGIN na HTTPS izvor, STRIPE_SECRET na testni ključ in STRIPE_WEBHOOK_SECRET na podpisno skrivnost. TEST_BILLING=0, ENABLE_LIVE_BILLING=0. Končna točka /api/stripe/events sprejema invoice.paid, invoice.payment_failed in customer.subscription.deleted. Odgovor po preusmeritvi ne daje kreditov. Klici API uporabljajo Stripe različico 2024-06-20. Pred prehodom na živa plačila je potrebna ločitev testnih in produkcijskih podatkov, vključno s customer in subscription ID. Ne preklapljajte iste testne baze na žive ključe.
+- Urnik GitHub Actions je pripravljen za 02.17 UTC. Uporabite ločene GitHub Secrets BACKUP_PGHOST, BACKUP_PGDATABASE, BACKUP_PGUSER, BACKUP_PGPASSWORD, dostop po TLS z verify-full in namensko vlogo za branje celotne baze. Nastavite GitHub variable BACKUP_AGE_RECIPIENT na javni ključ age, zasebni ključ hranite izven GitHuba. ENABLE_DB_BACKUP=1 omogoči urnik in ročni preizkus. Šifrirani artefakt ima hrambo 14 dni. Preizkusite age -d -i /varna/pot/key -o kopija.dump database.dump.age in obnovitev v izolirano bazo po spodnjih navodilih. Potrdite vse organizacije in datoteke. Odprti so preizkus šifriranega urnika na infrastrukturi, obveščanje ob izpadu in neodvisna dolgoročna hramba.
+- Zunanje nastavitve za lastnika, SMTP, kopije in Stripe med razvojem niso bile vnesene. Aktivacija potrebuje ustrezen Render prostor in dejanske konfiguracije. Skrivnosti sodijo v namensko shrambo ponudnika.
+
+## Preverjanje nadgradnje
+
+- Lokalno Python 3.12 in SQLite 34 testov, 30 uspešnih, 4 preskočeni. PostgreSQL 16.2 z običajno vlogo 33 uspešnih od 34, skupinski izvoz se izvede v lastnem podprocesu. Obnovitev 18 sintetičnih dokumentov z enako kontrolno vsoto. Preverjeni so med drugim enkratnost kod, obnova in preklic seje, omejitve preizkusa, lastnik z 2FA, ločevanje zahtev, skeniranje testnega lista, omejitev ZIP na lasten račun, Stripe s simuliranim HTTP, podvajanje dogodkov, dodatni krediti in blokada.
+- Vite in TypeScript uspešna. Lokalni Chromium s simulirano pošto in testnimi dokumenti pri 320, 390, 768 in 1440 px, registracija, navigacija, prikaz rokov, portal in filtri. Ni preizkusa kamere na fizičnem telefonu. Lokalna SQLite meritev 3.000 sintetičnih vrstic je dala 1.048.183 bajtov v 0,771 s ter 95 bajtov v 0,059 in 0,034 s ob nespremenjenih podatkih. To ni meritev več sto sočasnih organizacij.
+- Ni pravih plačil, pošiljanja prave e-pošte ali plačljivih klicev. Starejša poročila in kontrolni seznam za Render sledijo spodaj.
+
+### Datoteke
+- .env.example
+- .github/workflows/encrypted-backup.yml
+- POROCILO.md
+- PREGLED-ZASEBNOSTI.md
+- backend/billing.py
+- backend/main.py
+- backend/payments.py
+- backend/requirements.txt
+- backend/scan.py
+- backend/tests/test_z_saas.py
+- backend/verification.py
+- frontend/src/App.tsx
+- frontend/src/Camera.tsx
+- frontend/src/ClientPortal.tsx
+- frontend/src/Recovery.tsx
+- frontend/src/SaaS.tsx
+- frontend/src/Work.tsx
+- frontend/src/main.tsx
+
+### Implementacijski commiti
+
+- 70fd826 Require verified trials, rate-limit one-use email codes, revoke reset sessions and support owner MFA
+- 3651ed4 Prepare opt-in scheduled age-encrypted PostgreSQL backups
+- f2eb2e7 Detect invoice boundaries, enhance photos and OCR review, paginate portal and isolate batch exports
+- 30908ac Add account-specific requests and document discussions, tasks, calendar, branding and employee totals
+- e107f24 Integrate gated Stripe Checkout, signed invoice receipts, promotions and monthly margin controls
+- a233df8 Avoid unchanged invoice snapshots and expose redacted server failures
+- d7b3385 Bind verification codes to purpose and protect preview, login and owner access
+
+---
+
 # Račun AI · razvojna nadgradnja SaaS
 
 Veja `dev/saas-upgrade` iz `9193551`. Stanje za pregled, še brez odobritve za prodajo. Prejšnje poročilo je dostopno z `git show 9193551:POROCILO.md`. Main, produkcijska baza in Render so ostali brez sprememb. Pred izdelavo veje sem pregledal edini GitHub workflow, Dockerfile, Compose, skript za varnostno kopiranje in render.yaml. Workflow teče ob PR in ob pushu na racun-ai-mobile-ocr-test. Zunanjih webhookov iz repozitorija ni mogoče potrditi.

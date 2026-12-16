@@ -38,6 +38,7 @@ SessionLocal, Base = sessionmaker(engine), declarative_base()
 import verification
 from fastapi import BackgroundTasks
 import billing
+import payments
 import tenancy
 tenancy.install(SessionLocal)
 
@@ -204,7 +205,7 @@ def migrate():
         if conn.dialect.name=="postgresql":
             conn.execute(text("ALTER TABLE clients DROP CONSTRAINT IF EXISTS clients_tax_key"))
         tenancy.policies(conn,(Organization,User,ClientCompany,Invoice,Push,ApiLog,DocHash,
-            Assignment,Audit,Message,OrgSettings,Work,Branding,billing.Subscription,billing.Period,billing.Change,billing.Attempt))
+            Assignment,Audit,Message,OrgSettings,Work,Branding,billing.Subscription,billing.Period,billing.Change,billing.Attempt,payments.Merchant,payments.Receipt,payments.Extra))
     admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
     if admin_email:
         with SessionLocal() as dbs:
@@ -261,6 +262,7 @@ def authenticated_user(request:Request,authorization: str = Header(""), s=Depend
     if not u or not u.active or u.session_version != claims.get("v", 0):
         raise HTTPException(401, "Neznan uporabnik.")
     tenancy.set_scope(s,u.org_id)
+    if getattr(s.get(payments.Merchant,u.org_id),"blocked",False): raise HTTPException(403,"Organizacija je začasno blokirana.")
     if u.org_id!=1 and "minimax" in request.url.path:
         raise HTTPException(403,"Integracija ni omogočena.")
     if u.password_change:
@@ -452,6 +454,7 @@ def login(c: Cred, request: Request, s=Depends(db)):
     lock_auth_user(s,u)
     if not u.active or not u.pw or not vpw(c.password,u.pw):
         raise HTTPException(401,"Napačen e-naslov ali geslo.")
+    if getattr(s.get(payments.Merchant,u.org_id),"blocked",False): raise HTTPException(403,"Organizacija je začasno blokirana.")
     if u.totp_secret:
         if not c.second_factor:
             return {"second_factor":True}
@@ -951,7 +954,7 @@ def email_ingest(mailbox:str, response:Response, files:list[UploadFile]=File(...
             raise ValueError()
         if not hmac.compare_digest(hashlib.sha256(token_value.encode()).hexdigest(),expected): raise ValueError()
         u=s.get(User,int(entry["user_id"]))
-        if not u or not u.active or u.role!="stranka": raise ValueError()
+        if not u or not u.active or u.role!="stranka" or getattr(s.get(payments.Merchant,u.org_id),"blocked",False): raise ValueError()
     except (ValueError,TypeError,KeyError,AttributeError):
         raise HTTPException(401,"Nedovoljen sprejem e-pošte.")
     tenancy.set_scope(s,u.org_id)
@@ -1854,14 +1857,20 @@ def export_xlsx(u=Depends(me),s=Depends(db)):
 
 @app.get("/api/plans")
 def plans(s=Depends(db)):
-    return {"signup":verification.ready() and os.getenv("TRIAL_SIGNUP","0")=="1","plans":s.query(billing.Plan).order_by(billing.Plan.cents.asc().nullslast()).all(),
-            "contact":os.getenv("CONTACT_EMAIL",""),"test":os.getenv("TEST_BILLING")=="1"}
+    return {"stripe":payments.mode(),"signup":verification.ready() and os.getenv("TRIAL_SIGNUP","0")=="1","plans":s.query(billing.Plan).order_by(billing.Plan.cents.asc().nullslast()).all(),
+            "contact":os.getenv("CONTACT_EMAIL",""),"test":os.getenv("TEST_BILLING")=="1" and payments.mode()=="off"}
 
 
 @app.get("/api/subscription")
 def subscription(u=Depends(authenticated_user),s=Depends(db)):
     if u.role=="stranka": raise HTTPException(403)
-    return billing.snapshot(s,u.org_id)
+    info=billing.snapshot(s,u.org_id)
+    if u.role=="admin":
+        info["managed"]=bool(getattr(s.get(payments.Merchant,u.org_id),"subscription",None))
+        info["payments"]=[dict(date=r.paid,plan=r.plan,cents=r.cents,live=r.live) for r in
+            s.query(payments.Receipt).filter_by(org=u.org_id).order_by(payments.Receipt.paid.desc()).limit(50)]
+    else:info["history"]=[]
+    return info
 
 
 @app.post("/api/invoices/archive")
@@ -2113,7 +2122,7 @@ class TestChange(BaseModel):
 
 
 def apply_test(s,org,b,actor=None):
-    if os.getenv("TEST_BILLING")!="1":
+    if os.getenv("TEST_BILLING")!="1" or payments.mode()!="off":
         raise HTTPException(403,"Testni obračun je izklopljen.")
     sub,p,q=billing.lock(s,org)
     eid=f"test-{org}-{b.event}"
@@ -2174,17 +2183,89 @@ def owner(request:Request,authorization:str=Header("")):
         raise HTTPException(403)
 
 
+class CheckoutRequest(BaseModel):
+    code:str=Field(pattern="^(START|BUSINESS|PRO)$")
+
+
+@app.post("/api/stripe/checkout")
+def stripe_checkout(b:CheckoutRequest,u=Depends(me),s=Depends(db)):
+    require(u)
+    return payments.checkout(s,u,b.code)
+
+
+@app.post("/api/stripe/events")
+async def stripe_events(request:Request,s=Depends(db)):
+    raw=await request.body()
+    if len(raw)>1024*1024: raise HTTPException(413)
+    event=payments.verify(raw,request.headers.get("stripe-signature",""))
+    try:return payments.record(s,event)
+    except (ValueError,TypeError,KeyError,OverflowError):raise HTTPException(400) from None
+
+
+class OperatorChange(BaseModel):
+    blocked:bool|None=None
+    extra:int=Field(default=0,ge=0,le=100000)
+    monthly_cost:int|None=Field(default=None,ge=0,le=100000000)
+    event:str=Field(pattern="^[a-zA-Z0-9-]{16,64}$")
+
+
+@app.put("/api/platform/controls/{org}",dependencies=[Depends(owner)])
+def controls(org:int,b:OperatorChange,s=Depends(db)):
+    if not s.get(Organization,org):raise HTTPException(404)
+    sub,p,q=billing.lock(s,org)
+    row=payments.account(s,org)
+    eid=f"operator-{org}-{b.event}"
+    if s.get(billing.Change,eid):return {"duplicate":True}
+    if b.blocked is not None and b.blocked!=row.blocked:
+        if org==1 and b.blocked and os.getenv("PLATFORM_OWNER_ID"):
+            raise HTTPException(409,"Lastniškega računa ni mogoče blokirati.")
+        row.blocked=b.blocked
+        s.query(User).filter_by(org_id=org).update({User.session_version:User.session_version+1})
+    if b.monthly_cost is not None:row.monthly_cost=b.monthly_cost
+    if b.extra:
+        bonus=s.get(payments.Extra,(org,p.end))
+        if bonus:bonus.count+=b.extra
+        else:s.add(payments.Extra(org=org,end=p.end,count=b.extra))
+    s.add(billing.Change(event=eid,org=org,action=b.model_dump_json(exclude_none=True)))
+    s.commit()
+    return {"ok":True}
+
+
+class Promo(BaseModel):
+    code:str=Field(pattern="^[A-Z0-9]{4,24}$")
+    percent:int=Field(ge=1,le=100)
+    uses:int=Field(ge=1,le=10000)
+
+
+@app.put("/api/platform/stripe/promotion",dependencies=[Depends(owner)])
+def create_promo(b:Promo,s=Depends(db)):
+    key="promotion-"+b.code
+    coupon=payments.post("coupons",{"duration":"once","percent_off":str(b.percent)},key)
+    payments.post("promotion_codes",{"code":b.code,"coupon":coupon["id"],"max_redemptions":str(b.uses)},key+"-code")
+    s.merge(billing.Change(event=key,action="Stripe "+b.model_dump_json()))
+    s.commit()
+    return {"ok":True}
+
+
 @app.get("/api/platform",dependencies=[Depends(owner)])
 def platform(s=Depends(db)):
     B=billing
+    M=payments
+    start=datetime.utcnow().replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+    revenue=dict(s.query(M.Receipt.org,func.sum(M.Receipt.cents)).filter(M.Receipt.live==True,M.Receipt.paid>=start).group_by(M.Receipt.org).all())
+    merchants={r.org:r for r in s.query(M.Merchant)}
+    rate=float(os.getenv("USD_TO_EUR","1"))
     users=dict(s.query(User.org_id,func.count(User.id)).group_by(User.org_id).all())
-    costs={o:(n,c) for o,n,c in s.query(B.Attempt.org,func.count(),func.sum(B.Attempt.usd)).group_by(B.Attempt.org)}
+    costs={o:(n,c) for o,n,c in s.query(B.Attempt.org,func.count(),func.sum(B.Attempt.usd)).filter(B.Attempt.created>=start).group_by(B.Attempt.org)}
     errors=dict(s.query(Invoice.org_id,func.count()).filter_by(status="ocr_napaka").group_by(Invoice.org_id))
     rows=s.query(Organization,B.Subscription,B.Period.used).join(B.Subscription,B.Subscription.org==Organization.id).outerjoin(
         B.Period,(B.Period.org==Organization.id)&(B.Period.end==B.Subscription.until)).all()
-    return {"worker":bool(_queue_thread and _queue_thread.is_alive()),
+    missing=dict(s.query(B.Attempt.org,func.count()).filter(B.Attempt.created>=start,B.Attempt.usd==None).group_by(B.Attempt.org))
+    return {"month":start.strftime("%Y-%m"),"rate":rate,"revenue":sum(revenue.values()),"worker":bool(_queue_thread and _queue_thread.is_alive()),
             "accounts":[dict(id=i,org=o,role=r,active=a) for i,o,r,a in s.query(User.id,User.org_id,User.role,User.active)],
             "organizations":[dict(id=o.id,name=o.name,users=users.get(o.id,0),plan=sub.plan,status=sub.status,
+            revenue=revenue.get(o.id,0),incomplete=bool(missing.get(o.id)),blocked=getattr(merchants.get(o.id),"blocked",False),
+            expenses=getattr(merchants.get(o.id),"monthly_cost",0),
             quota=sub.custom,used=used or 0,errors=errors.get(o.id,0),calls=costs.get(o.id,(0,None))[0],
             usd=costs.get(o.id,(0,None))[1]) for o,sub,used in rows],
             "events":s.query(B.Change).order_by(B.Change.created.desc()).limit(100).all(),
@@ -2216,6 +2297,7 @@ class ManualPlan(BaseModel):
 def manual_plan(org:int,b:ManualPlan,s=Depends(db)):
     if not s.get(Organization,org): raise HTTPException(404)
     sub,_,_=billing.lock(s,org)
+    if getattr(s.get(payments.Merchant,org),"subscription",None):raise HTTPException(409,"Uporabite Stripe.")
     if b.code=="cancel":
         sub.status="cancelled"
     else:

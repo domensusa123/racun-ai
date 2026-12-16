@@ -258,3 +258,34 @@ class SaaS(unittest.TestCase):
         self.assertEqual(self.api.post("/api/work",headers=hy,json=b).status_code,403)
         self.assertEqual(self.api.get("/api/branding",headers=hx).json()["name"],"board")
         self.assertEqual(self.api.put("/api/branding",headers=hx,files={"file":("a.png",b"bad")}).status_code,403)
+
+    @patch.dict(main.os.environ,STRIPE_SECRET="sk_test_synthetic",STRIPE_WEBHOOK_SECRET="whsec_synthetic",APP_ORIGIN="https://example.test",PLATFORM_TOKEN="T"*48)
+    @patch.object(main.payments.httpx,"post")
+    def test_stripe(self,post):
+        h=self.trial("store")
+        owner={"Authorization":"Bearer "+"T"*48}
+        post.return_value.json.return_value={"url":"https://checkout.stripe.com/c/test"}
+        r=self.api.post("/api/stripe/checkout",headers=h,json={"code":"BUSINESS"})
+        self.assertEqual(r.status_code,200,r.text)
+        data=post.call_args.kwargs["data"]
+        self.assertEqual(data["line_items[0][price_data][unit_amount]"],"4990")
+        meta={k:data[f"subscription_data[metadata][{k}]"] for k in ("org","order","plan")}
+        ts=int(main.time.time())
+        obj=dict(id="invoice1",amount_paid=4990,currency="eur",customer="cus_1",status="paid",subscription="s1",subscription_details=dict(metadata=meta),
+                 status_transitions=dict(paid_at=ts),lines=dict(data=[dict(period=dict(end=ts+2500000))]))
+        raw=main.json.dumps(dict(type="invoice.paid",id="evt1",data=dict(object=obj),livemode=False)).encode()
+        digest=main.hmac.new(b"whsec_synthetic",str(ts).encode()+b"."+raw,main.hashlib.sha256).hexdigest()
+        url="/api/stripe/events"
+        self.assertEqual(self.api.post(url,content=raw).status_code,400)
+        for k in ("ok","duplicate"):
+            self.assertTrue(self.api.post(url,content=raw,headers={"stripe-signature":f"t={ts},v1={digest}"}).json()[k])
+        info=self.api.get("/api/subscription",headers=h).json()
+        self.assertEqual(len(info["payments"]),1)
+        self.assertEqual(info["quota"],1000)
+        self.assertEqual(self.api.get("/api/platform",headers=owner).json()["revenue"],0)
+        path="/api/platform/controls/"+meta["org"]
+        for _ in range(2):
+            self.assertTrue(self.api.put(path,headers=owner,json=dict(event="A"*24,extra=50)).is_success)
+        self.assertEqual(self.api.get("/api/subscription",headers=h).json()["quota"],1050)
+        self.assertTrue(self.api.put(path,headers=owner,json=dict(event="B"*24,blocked=True)).is_success)
+        self.assertEqual(self.api.get("/api/me",headers=h).status_code,401)

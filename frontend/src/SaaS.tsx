@@ -100,7 +100,10 @@ export function Landing(){
   return <div className="bg-[#f4f7f8] text-[#102c49] min-h-screen">
     <main className="max-w-6xl mx-auto px-6">
     <header className="flex flex-wrap gap-4 items-center justify-between py-6"><a href="/"><Wordmark/></a>
-    <nav className="flex flex-wrap gap-4 sm:gap-7 text-sm font-medium"><a className="hover:underline" href="#kako-deluje">Kako deluje</a><a className="hover:underline" href="#cenik">Paketi</a><a className="hover:underline" href="#faq">Vprašanja</a><a className="hover:underline" href="#kontakt">Kontakt</a></nav><a className={button} href="?login">Prijava →</a></header>
+    <nav className="flex flex-wrap gap-4 sm:gap-7 text-sm font-medium"><a className="hover:underline" href="#kako-deluje">Kako deluje</a><a className="hover:underline" href="#cenik">Paketi</a><a className="hover:underline" href="#faq">Vprašanja</a><a className="hover:underline" href="#kontakt">Kontakt</a></nav><div className="flex flex-wrap gap-2">
+      <a className="inline-flex items-center rounded-xl border border-teal-700 px-5 py-3 font-semibold text-teal-800 hover:bg-teal-50" href="/?portal">Prijava za stranke</a>
+      <a className={button} href="/?login">Prijava za računovodje →</a>
+    </div></header>
     <section id="kako-deluje" className="grid lg:grid-cols-2 gap-10 items-center py-14 lg:py-24">
       <div><p className="text-teal-700 text-sm font-bold tracking-widest">ZA RAČUNOVODSKE SERVISE IN PODJETJA</p>
       <h1 className="mt-5 text-5xl sm:text-6xl font-bold tracking-tight">Od računa do pregleda v nekaj klikih.</h1>

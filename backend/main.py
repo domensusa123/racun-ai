@@ -15,7 +15,7 @@ import documents
 import eslog
 import minimax
 from fastapi import Request, Form, Depends, FastAPI, File, Header, HTTPException, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from validation import validate, dec, tax_number, normalize, davcna_ok
@@ -331,8 +331,13 @@ def authenticated_user(request:Request,authorization: str = Header(""), s=Depend
         uid = int(claims["sub"])
     except Exception:
         raise HTTPException(401, "Prijava je potekla.")
+    return active_session_user(request, s, uid, claims.get("v", 0))
+
+
+def active_session_user(request, s, uid, version):
+    """Use the same account and security checks for short-lived download grants."""
     u = s.get(User, uid)
-    if not u or not u.active or u.portal_removed or u.session_version != claims.get("v", 0):
+    if not u or not u.active or u.portal_removed or u.session_version != version:
         raise HTTPException(401, "Neznan uporabnik.")
     tenancy.set_scope(s,u.org_id)
     if getattr(s.get(payments.Merchant,u.org_id),"blocked",False): raise HTTPException(403,"Organizacija je začasno blokirana.")
@@ -1607,7 +1612,11 @@ def export_parts(i):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
     else:
-        xml = eslog.build_xml(data)
+        try:
+            xml = eslog.build_xml(data)
+            ET.fromstring(xml)
+        except (ValueError, TypeError, AttributeError, ArithmeticError, ET.ParseError):
+            raise HTTPException(422, "Podatki računa niso primerni za XML. Preveri prebrane podatke.") from None
     return pdf, xml
 
 
@@ -1631,15 +1640,20 @@ class BatchExport(BaseModel):
     ids: list[int] = Field(min_length=1)
 
 
-@app.post("/api/invoices/export-batch")
-def export_batch(b: BatchExport, u=Depends(me), s=Depends(db)):
-    ids = list(dict.fromkeys(b.ids))
+def download_query(s, u, ids):
     query = visible(s,u).filter(Invoice.id.in_(ids))
     if u.role=="stranka":
         query=query.filter_by(user_id=u.id,client_id=portal_company(s,u).id).filter(Invoice.status!="arhiviran")
     accessible = set(row[0] for row in query.with_entities(Invoice.id))
     if accessible != set(ids):
         raise HTTPException(404, "Eden od izbranih dokumentov ni več dostopen.")
+    return query
+
+
+@app.post("/api/invoices/export-batch")
+def export_batch(b: BatchExport, u=Depends(me), s=Depends(db)):
+    ids = list(dict.fromkeys(b.ids))
+    query = download_query(s,u,ids)
     failures = []
     archive = TemporaryFile(mode="w+b")
     try:
@@ -1684,6 +1698,63 @@ def export_batch(b: BatchExport, u=Depends(me), s=Depends(db)):
         "X-Exported-Documents":str(len(ids)-len(failures)),
         "Content-Disposition":'attachment; filename="izbrani_dokumenti.zip"',
     })
+
+
+class DownloadSelection(BatchExport):
+    single: bool = False
+
+
+def check_native_download(u, b):
+    # Match the existing export permissions, including the scanner-only role.
+    if u.role not in ("admin","pregledovalec","racunovodja","stranka") or (u.role=="racunovodja" and not shared(u)):
+        raise HTTPException(403,"Za prenos dokumentov nimaš pravic.")
+    if u.role=="stranka" and len(b.ids)>100:
+        raise HTTPException(400,"Izberite do 100 dokumentov.")
+    if b.single and len(b.ids)!=1:
+        raise HTTPException(400,"Izberi en dokument.")
+
+
+@app.post("/api/downloads/ticket")
+def issue_download(b:DownloadSelection,u=Depends(authenticated_user),s=Depends(db)):
+    # Only selected document IDs, never originals or general access tokens, are returned in this short-lived grant.
+    b.ids=list(dict.fromkeys(b.ids))
+    check_native_download(u,b)
+    query=download_query(s,u,b.ids)
+    eligible=query.filter(Invoice.status.notin_(("ocr_caka","obdelava","ocr_napaka"))).with_entities(Invoice.id).first()
+    if not eligible:
+        raise HTTPException(409,"Izbrani dokumenti še niso pripravljeni za izvoz. Počakaj na OCR.")
+    grant=jwt.encode({"purpose":"document-download","sub":str(u.id),"v":u.session_version or 0,
+        "ids":b.ids,"single":b.single,"exp":datetime.utcnow()+timedelta(minutes=5)},SECRET,algorithm="HS256")
+    return {"ticket":grant}
+
+
+@app.post("/api/downloads/file")
+def native_download(request:Request,ticket:str=Form(...),s=Depends(db)):
+    # Normal browser navigation receives Content-Disposition directly. The capability is sent
+    # only in the POST body, expires quickly and cannot authorize any other API action.
+    try:
+        try:
+            claims=jwt.decode(ticket,SECRET,algorithms=["HS256"],options={"require":["exp","sub","v","purpose","ids","single"]})
+            if claims["purpose"]!="document-download":
+                raise ValueError("Invalid purpose")
+            b=DownloadSelection(ids=claims["ids"],single=claims["single"])
+            uid=int(claims["sub"])
+        except Exception:
+            raise HTTPException(401,"Povezava za prenos je potekla. Pripravi dokumente znova.") from None
+        u=active_session_user(request,s,uid,claims["v"])
+        check_native_download(u,b)
+        if b.single:
+            i=download_query(s,u,b.ids).first()
+            return export_document(i,False)
+        return export_batch(b,u,s)
+    except HTTPException as exc:
+        # Attachments keep the app open; an error during navigation must remain understandable.
+        from html import escape
+        msg=escape(str(exc.detail))
+        return HTMLResponse(f'<!doctype html><html lang="sl"><meta charset="utf-8"><title>Prenos ni uspel</title>'
+            f'<main style="font:16px system-ui;max-width:640px;margin:60px auto;padding:20px"><h1>Prenos ni uspel</h1>'
+            f'<p>{msg}</p><p>V brskalniku pritisni Nazaj in poskusi znova.</p><p><a href="/">Račun AI</a> · '
+            f'<a href="/?portal">Portal za stranke</a></p></main></html>',status_code=exc.status_code)
 
 
 @app.get("/api/me")

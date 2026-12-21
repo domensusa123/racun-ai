@@ -74,10 +74,21 @@ iid=result[0]["id"]
 assert ok(api.get("/api/portal",headers=a))["documents"][0]["id"]==iid
 assert ok(api.get("/api/portal",headers=b))["documents"]==[]
 assert api.get(f"/api/portal/documents/{iid}/export",headers=b).status_code==404
+assert api.post("/api/downloads/ticket",headers=b,json={"ids":[iid]}).status_code==404
+with main.SessionLocal() as s:
+    inv=s.get(main.Invoice,iid)
+    inv.status="pregled"
+    inv.data={"vrsta_dokumenta":"dokument"}
+    s.commit()
+ticket=ok(api.post("/api/downloads/ticket",headers=a,json={"ids":[iid]}))["ticket"]
+attachment=api.post("/api/downloads/file",data={"ticket":ticket})
+assert attachment.status_code==200 and attachment.headers["content-type"]=="application/zip"
+
 assert iid in [row["id"] for row in ok(api.get("/api/invoices",headers=accountant))]
 assert api.delete(f"/api/portal/accounts/{first['account_id']}",headers=accountant).status_code==403
 ok(api.delete(f"/api/portal/accounts/{first['account_id']}",headers=admin))
 assert api.get("/api/portal",headers=a).status_code==401
+assert api.post("/api/downloads/file",data={"ticket":ticket}).status_code==401
 assert first["account_id"] not in [u["id"] for u in ok(api.get("/api/employees",headers=admin))]
 assert iid in [row["id"] for row in ok(api.get("/api/invoices",headers=admin))]
 assert ok(api.get("/api/portal",headers=b))["company_id"]==second["company_id"]

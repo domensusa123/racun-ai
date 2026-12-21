@@ -1,3 +1,4 @@
+import {submitDocumentDownload} from "./download"
 import {Work} from "./Work"
 import {Camera} from "./Camera"
 import {Inbox,Support,PlanCatalog} from "./SaaS"
@@ -47,6 +48,8 @@ export default function ClientPortal() {
   const [kind,setKind] = useState("");
   const [status,setStatus] = useState("");
   const [message,setMessage] = useState("");
+  const [downloadTicket,setDownloadTicket]=useState("");
+  useEffect(()=>{setDownloadTicket("");},[token]);
   const refresh = async (value:string) => setSnapshot(await request(path,value));
 
   useEffect(()=>{
@@ -77,6 +80,17 @@ export default function ClientPortal() {
     try { await run(); } catch (error) { setMessage((error as Error).message); }
     finally { setBusy(false); }
   };
+
+  const downloadDocuments=(ids:number[],single:boolean)=>void action(async()=>{
+    setDownloadTicket("");
+    const result=await request("/downloads/ticket",token,{method:"POST",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify({ids,single})});
+    if(sessionStorage.getItem("portalToken")!==token)return;
+    if(typeof result.ticket!=="string")throw Error("Strežnik ni pripravil prenosa.");
+    setDownloadTicket(result.ticket);
+    submitDocumentDownload(result.ticket);
+    setMessage("Prenos je poslan brskalniku.");
+  });
 
   const uploadFiles = (files:File[], reset?:()=>void) => {
     if (busy || !files.length) return;
@@ -140,7 +154,7 @@ export default function ClientPortal() {
         <button type="button" aria-current={view==="packages"?"page":undefined} onClick={()=>setView("packages")}>Paketi</button>
       </>}
       logout={()=>{
-          sessionStorage.removeItem("portalToken"); setView("documents"); setToken(""); setSnapshot(null); setCompany(""); setMessage(""); setSecurity(false);
+          sessionStorage.removeItem("portalToken"); setDownloadTicket(""); setView("documents"); setToken(""); setSnapshot(null); setCompany(""); setMessage(""); setSecurity(false);
       }}/>
     <main className="portal-width space-y-5 py-5 lg:py-8">
       <div className="text-right text-slate-600 dark:text-slate-300"><Support/></div>
@@ -207,33 +221,19 @@ export default function ClientPortal() {
           <div className="flex flex-wrap gap-2 items-center">
             <button className={btnS} onClick={()=>choose(rows.filter(r=>r.status!=="arhiviran"&&r.kind).map(r=>r.id))}>Izberi na strani</button>
             <button className={btnS} onClick={()=>choose([])}>Počisti</button>
-            <button className={button} disabled={busy||!selected.length} onClick={()=>action(async()=>{
-              const r=await fetch("/api/portal/export-batch",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({ids:selected})})
-              if(!r.ok)throw Error("Prenos ni uspel. Preveri stanje dokumentov.")
-              const a=document.createElement("a")
-              a.href=URL.createObjectURL(await r.blob());a.download="dokumenti.zip";a.click()
-              setTimeout(()=>URL.revokeObjectURL(a.href),60000)
-            })}>Prenesi ZIP ({selected.length})</button>
+            <button className={button} disabled={busy||!selected.length} onClick={()=>downloadDocuments(selected,false)}>Prenesi ZIP ({selected.length})</button>
             <button className={btnS} disabled={!page} onClick={()=>{choose([]);setPage(page-1)}}>Prejšnja</button>
             {page+1}
             <button className={btnS} disabled={(page+1)*100>=(snapshot.count??0)} onClick={()=>{choose([]);setPage(page+1)}}>Naslednja</button>
           </div>
+          {downloadTicket&&<div className="rounded-lg border border-slate-200 p-3 space-y-2 text-sm"><p>Če se prenos ni začel, poskusi še s tem gumbom (velja 5 minut).</p><button className={btnS} onClick={()=>submitDocumentDownload(downloadTicket)}>Prenesi pripravljene dokumente</button></div>}
           <ul className="divide-y divide-slate-200 dark:divide-slate-800">
             {rows.map(doc=><li className="flex flex-wrap items-center justify-between gap-3 py-3" key={doc.id}>
               <input aria-label={"Izberi "+doc.filename} type="checkbox" disabled={!doc.kind||doc.status==="arhiviran"} checked={selected.includes(doc.id)} onChange={e=>choose(e.target.checked?[...selected,doc.id]:selected.filter(i=>i!==doc.id))}/>
               <div className="flex-1 min-w-40"><p className="break-all font-medium">{doc.filename}</p><p className="text-sm text-slate-600 dark:text-slate-300">{doc.kind&&labels[doc.kind]}</p><time className="text-xs text-slate-500" dateTime={doc.created+"Z"}>{new Date(doc.created+"Z").toLocaleString("sl-SI",{timeZone:"Europe/Ljubljana"})}</time></div>
               <span className={`text-xs font-semibold px-3 py-1.5 rounded-full ${["error","ocr_napaka"].includes(docStatus(doc))?"bg-rose-50 text-rose-800":["ok","potrjen"].includes(docStatus(doc))?"bg-lime-100 text-lime-900":"bg-teal-50 text-teal-800"}`}>{labels[docStatus(doc)]||"Naloženo"}</span>
               <button className={btnS} onClick={()=>{discuss(doc.id);document.getElementById("obvestila")?.scrollIntoView()}}>Pogovor</button>
-              {doc.kind && doc.kind !== "neznano" && <button className={btnS} disabled={busy} onClick={()=>void action(async()=>{
-                const result = await fetch(`/api/portal/documents/${doc.id}/export`,{headers:{Authorization:`Bearer ${token}`}});
-                if (!result.ok) throw new Error((await result.json()).detail || "Izvoz ni uspel.");
-                const blob = await result.blob();
-                const link = document.createElement("a");
-                link.href = URL.createObjectURL(blob);
-                link.download = doc.filename.replace(/\.[^.]+$/, "") + (blob.type === "application/pdf" ? ".pdf" : "_minimax.zip");
-                link.click();
-                setTimeout(()=>URL.revokeObjectURL(link.href),60000);
-              })}>Prenesi</button>}
+              {doc.kind && doc.kind !== "neznano" && <button className={btnS} disabled={busy} onClick={()=>downloadDocuments([doc.id],true)}>Prenesi</button>}
               {snapshot.connected && doc.kind === "racun" && (!doc.delivery || doc.delivery === "error") && <button className={button} disabled={busy || !company.trim()} onClick={()=>void action(async()=>{
                 try {
                   await request(`/portal/documents/${doc.id}/minimax`,token,{

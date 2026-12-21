@@ -1,3 +1,4 @@
+import {submitDocumentDownload} from "./download"
 import {Work} from "./Work"
 import {Landing,Inbox,PlanInquiries,SubscriptionSettings,Support} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
@@ -160,9 +161,7 @@ export default function App() {
   const [tab, setTab] = useState<"racuni" | "minimax" | "dashboard" | "clients" | "employees">("dashboard");
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [downloading, setDownloading] = useState(false);
-  const [exportResult, setExportResult] = useState<{id: number | null; href?: string; filename?: string; message?: string; error?: boolean} | null>(null);
-  const exportUrl = exportResult?.href;
-  useEffect(() => () => { if (exportUrl) URL.revokeObjectURL(exportUrl); }, [exportUrl]);
+  const [exportResult, setExportResult] = useState<{id: number | null; ticket?: string; message?: string; error?: boolean} | null>(null);
   const [page,setPage]=useState(0), [order,setOrder]=useState("latest");
   const [bulkKind, setBulkKind] = useState("");
   const [list, setList] = useState<Inv[]>([]);
@@ -469,31 +468,24 @@ export default function App() {
     setSel(u); setDirty(false); await load(); return u as Inv;
   };
   const pick = (i: Inv) => { if(dirty && !window.confirm("Zavrzi neshranjene spremembe?"))return; setDirty(false);setSel(i); setPrev(null); setChoice({ create: false, id: null }); setMsg(""); };
-  const deliverExport = (id: number | null, file: Blob, filename: string, message?: string) => {
-    if (!file.size) throw new Error("Strežnik je vrnil prazno datoteko. Poskusi ponovno.");
-    const href = URL.createObjectURL(file);
-    setExportResult({id, href, filename, message});
-    // Keep a visible link as well: some browsers block the automatic download after a network request.
-    const link = document.createElement("a");
-    link.href = href;
-    link.download = filename;
-    document.body.append(link);
-    try { link.click(); } finally { link.remove(); }
-  };
-  const exportZip = async () => {
-    if (!sel || dirty || downloading || busy) return;
-    const {id, filename} = sel;
+  const prepareDownload = async (ids:number[],id:number|null) => {
+    if(downloading || busy || !ids.length)return;
     setExportResult(null);
     setDownloading(true);
+    setMsg("");
     try {
-      const response = await api(`/invoices/${id}/export?include_json=false`);
-      const file = await response.blob();
-      if (localStorage.getItem("tok") !== tok) return;
-      const name = filename.replace(/\.[^.]+$/, "") + (file.type === "application/pdf" ? ".pdf" : "_minimax.zip");
-      deliverExport(id, file, name);
-    } catch (error) {
-      if (localStorage.getItem("tok") === tok) setExportResult({id, error: true, message: error instanceof Error ? error.message : "Prenos dokumenta ni uspel."});
-    } finally { setDownloading(false); }
+      const result=await (await jpost("/downloads/ticket",{ids,single:id!==null})).json();
+      if(localStorage.getItem("tok")!==tok)return;
+      if(typeof result.ticket!=="string")throw new Error("Strežnik ni pripravil prenosa.");
+      setExportResult({id,ticket:result.ticket});
+      submitDocumentDownload(result.ticket);
+    } catch(error) {
+      if(localStorage.getItem("tok")===tok)setExportResult({id,error:true,message:error instanceof Error?error.message:"Prenos dokumentov ni uspel."});
+    } finally {setDownloading(false);}
+  };
+  const exportZip = () => {
+    if(!sel||dirty)return;
+    return prepareDownload([sel.id],sel.id);
   };
   const remove = async () => { if (sel && window.confirm("Arhiviram račun? Original ostane shranjen.")) { await api(`/invoices/${sel.id}?revision=${sel.revision}`, { method: "DELETE" }); setSel(null); setPrev(null); setDirty(false); await load(); } };
   const openPreview = async () => {
@@ -671,30 +663,13 @@ export default function App() {
   const exportNotice = (id: number | null) => exportResult && exportResult.id === id && !scanner && (
     <div className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm dark:border-slate-700" role={exportResult.error ? "alert" : "status"}>
       {exportResult.message && <p className={exportResult.error ? "text-red-700 dark:text-red-400" : "text-slate-600 dark:text-slate-300"}>{exportResult.message}</p>}
-      {exportResult.href && <><p>Datoteka je pripravljena. Če se ni prenesla samodejno, klikni spodaj.</p>
-        <a className={btnS} href={exportResult.href} download={exportResult.filename}>{exportResult.filename?.endsWith(".pdf") ? "Prenesi pripravljeni PDF" : "Prenesi pripravljeni ZIP"}</a></>}
+      {exportResult.ticket && <><p>Prenos je poslan brskalniku. Če se prenos ni začel, klikni spodaj.</p>
+        <button type="button" className={btnS} onClick={()=>submitDocumentDownload(exportResult.ticket!)}>Prenesi pripravljene dokumente</button>
+        <p className="text-xs text-slate-500">Povezava velja 5 minut. Pri delnem izvozu je v ZIP-u datoteka opozorila.txt. Za nov prenos ponovno klikni glavni gumb.</p></>}
     </div>
   );
-  const downloadSelected = async () => {
-    if (downloading || busy || !selectedDocuments.length) return;
-    setExportResult(null);
-    setDownloading(true);
-    setMsg("");
-    try {
-      const response = await jpost("/invoices/export-batch", {ids:selectedDocuments.map(document=>document.id)});
-      const archive = await response.blob();
-      if (localStorage.getItem("tok") !== tok) return;
-      const exported = Number(response.headers.get("X-Exported-Documents") ?? selectedDocuments.length);
-      const message = exported < selectedDocuments.length
-        ? `Izvoženih je ${exported} od ${selectedDocuments.length} izbranih dokumentov. Razlogi za manjkajoče datoteke so v opozorila.txt v ZIP-u.`
-        : undefined;
-      deliverExport(null, archive, "izbrani_dokumenti.zip", message);
-    } catch (error) {
-      if (localStorage.getItem("tok") === tok) setExportResult({id:null, error:true, message:error instanceof Error ? error.message : "Prenos dokumentov ni uspel."});
-    } finally {
-      setDownloading(false);
-    }
-  };
+  const downloadSelected = () => prepareDownload(selectedDocuments.map(document=>document.id),null);
+
 
 
   return (

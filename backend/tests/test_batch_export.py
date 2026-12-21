@@ -58,6 +58,29 @@ class BatchExportTest(unittest.TestCase):
                 self.assertIn(f"Dokument #{ids[0]}",batch.read("opozorila.txt").decode())
             denied = api.post("/api/invoices/export-batch", json={"ids": ids}, headers=restricted)
             self.assertEqual(denied.status_code, 404)
+            # Native attachment download: no login token in the URL or attachment contents.
+            ticket_response=api.post("/api/downloads/ticket",json={"ids":ids},headers=headers)
+            self.assertEqual(ticket_response.status_code,200,ticket_response.text)
+            ticket=ticket_response.json()["ticket"]
+            native=api.post("/api/downloads/file",data={"ticket":ticket})
+            self.assertEqual(native.status_code,200,native.text)
+            self.assertEqual(native.headers["Content-Disposition"],'attachment; filename="izbrani_dokumenti.zip"')
+            self.assertEqual(native.headers["X-Exported-Documents"],"1")
+            self.assertEqual(native.headers["Cache-Control"],"no-store, private")
+            with ZipFile(io.BytesIO(native.content)) as batch:
+                self.assertEqual(batch.namelist(),[f"{ids[1]}_primer.pdf","opozorila.txt"])
+            self.assertEqual(api.post("/api/downloads/ticket",json={"ids":ids},headers=restricted).status_code,404)
+            self.assertEqual(api.get("/api/me",headers={"Authorization":"Bearer "+ticket}).status_code,401)
+            self.assertEqual(api.post("/api/downloads/file",data={"ticket":headers["Authorization"].split()[1]}).status_code,401)
+            self.assertEqual(api.post("/api/downloads/file",data={"ticket":ticket+"tampered"}).status_code,401)
+            single_ticket=api.post("/api/downloads/ticket",json={"ids":[ids[1]],"single":True},headers=headers).json()["ticket"]
+            single_native=api.post("/api/downloads/file",data={"ticket":single_ticket})
+            self.assertEqual(single_native.headers["Content-Type"],"application/pdf")
+            self.assertEqual(single_native.content,pdf)
+            with main.SessionLocal() as session:
+                session.get(main.User,admin_id).session_version+=1
+                session.commit()
+            self.assertEqual(api.post("/api/downloads/file",data={"ticket":ticket}).status_code,401)
         finally:
             with main.SessionLocal() as session:
                 session.query(main.Invoice).filter(main.Invoice.id.in_(ids)).delete(synchronize_session=False)

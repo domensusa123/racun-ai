@@ -1,6 +1,6 @@
 import {Work} from "./Work"
 import {Camera} from "./Camera"
-import {Inbox,Support} from "./SaaS"
+import {Inbox,Support,PlanCatalog} from "./SaaS"
 import {Code} from "./Recovery"
 import AccountSecurity from "./AccountSecurity";
 import { useEffect, useState } from "react";
@@ -8,7 +8,7 @@ import {Wordmark,PortalHeader,Summary,UploadMark} from "./PortalLayout"
 import { inp as field, btnP as button, btnS, card } from "./uiStyles";
 
 type PortalDocument = {id:number; filename:string; created:string; kind:string|null; status:string; delivery:string|null};
-type Snapshot = {account_id?:number;company_id?:number;months?:{month:string,total:number}[];count?:number;company:string; connected:boolean; setup_required?:boolean; documents:PortalDocument[]};
+type Snapshot = {account_id?:number;company_id?:number;months?:{month:string,total:number}[];count?:number;company:string; contact_email?:string; connected:boolean; setup_required?:boolean; documents:PortalDocument[]};
 const labels: Record<string,string> = {
   racun:"Račun", dokument:"Dokument", bancni_izpisek:"Bančni izpisek",
   neznano:"Vrsta potrebuje pregled", ocr_caka:"Čaka na obdelavo",
@@ -32,6 +32,7 @@ async function request(path:string, token:string, options:RequestInit={}) {
 
 export default function ClientPortal() {
   const [token,setToken] = useState(()=>sessionStorage.getItem("portalToken") || "");
+  const [view,setView]=useState<"documents"|"packages">("documents");
   const [snapshot,setSnapshot] = useState<Snapshot|null>(null);
   const [company,setCompany] = useState("");
   const [register,setRegister]=useState(false);
@@ -135,10 +136,11 @@ export default function ClientPortal() {
   return <div className="portal">
     <PortalHeader busy={busy} security={()=>setSecurity(true)}
       nav={snapshot&&!snapshot.setup_required&&<>
-        <a href="#nalaganje">Nalaganje</a><a href="#dokumenti">Dokumenti</a><a href="#sporocila">Sporočila</a>
+        {view==="documents"?<><a href="#nalaganje">Nalaganje</a><a href="#dokumenti">Dokumenti</a><a href="#sporocila">Sporočila</a></>:<button type="button" onClick={()=>setView("documents")}>Moji dokumenti</button>}
+        <button type="button" aria-current={view==="packages"?"page":undefined} onClick={()=>setView("packages")}>Paketi</button>
       </>}
       logout={()=>{
-          sessionStorage.removeItem("portalToken"); setToken(""); setSnapshot(null); setCompany(""); setMessage(""); setSecurity(false);
+          sessionStorage.removeItem("portalToken"); setView("documents"); setToken(""); setSnapshot(null); setCompany(""); setMessage(""); setSecurity(false);
       }}/>
     <main className="portal-width space-y-5 py-5 lg:py-8">
       <div className="text-right text-slate-600 dark:text-slate-300"><Support/></div>
@@ -150,7 +152,8 @@ export default function ClientPortal() {
         event.preventDefault();const body=Object.fromEntries(new FormData(event.currentTarget));
         void action(async()=>{await request("/portal/company",token,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});await refresh(token);});
       }}><h2 className="font-bold">Ustvarite svojo mapo podjetja</h2><p>Vpišite naziv podjetja in takoj začnite nalagati dokumente.</p><input name="company" required maxLength={200} defaultValue={snapshot.company} className={field} aria-label="Naziv podjetja"/><button className={button} disabled={busy}>Ustvari mapo</button></form>}
-      {snapshot && !snapshot.setup_required && <>
+      {snapshot && !snapshot.setup_required && view==="packages"&&<PlanCatalog key={token} portal={{token,company:snapshot.company,email:snapshot.contact_email}}/>}
+      {snapshot && !snapshot.setup_required && view==="documents" && <>
         <Summary title={snapshot.company} label="Moja mapa podjetja"
           action={<a className="portal-cta" href="#nalaganje">+ Naloži dokumente</a>}
           stats={[["Prikazani dokumenti",docs.length],["V obdelavi",docs.filter(d=>["ocr_caka","obdelava"].includes(d.status)).length],

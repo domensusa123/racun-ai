@@ -30,7 +30,7 @@ const descriptions:Record<string,string> = {
   PRO:"Za računovodske ekipe z večjim številom računov in strank.",
   ENTERPRISE:"Za večje računovodske servise z individualno dogovorjenim obsegom."
 }
-export function PlanCatalog(){
+export function PlanCatalog({portal}:{portal?:{token:string;company:string;email?:string}}={}){
   const c=useCatalog()
   const [selected,select]=useState<Plan>(),[form,open]=useState(false),[sent,setSent]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("")
   function choose(p:Plan){
@@ -52,17 +52,18 @@ export function PlanCatalog(){
       <ul className="space-y-2 text-sm"><li>✓ AI prepoznava PDF-jev in fotografij računov</li><li>✓ Pregled prebranih podatkov ob originalu</li><li>✓ Mape podjetij in portal za stranke</li><li>✓ Izvoz PDF in eSLOG XML</li></ul>
       <p className="text-sm text-slate-600">Pošljite povpraševanje. Dogovor o paketu ne sproži plačila ali samodejne naročnine.</p>
       {!form&&!sent&&<button type="button" className={button} onClick={()=>open(true)}>Pošlji povpraševanje</button>}
-      {sent?<p className="rounded-lg bg-teal-50 text-teal-800 p-4" role="status">Povpraševanje je shranjeno. Kontaktirali vas bomo na vpisani e-naslov.</p>:form&&<form key={selected.code} className="space-y-3 max-w-lg" onSubmit={async e=>{
+      {sent?<p className="rounded-lg bg-teal-50 text-teal-800 p-4" role="status">Povpraševanje je shranjeno. Kontaktirali vas bomo na vaš e-naslov.</p>:form&&<form key={selected.code} className="space-y-3 max-w-lg" onSubmit={async e=>{
         e.preventDefault();setBusy(true);setError("")
         const body={...Object.fromEntries(new FormData(e.currentTarget)),plan:selected.code}
         try{
-          const r=await fetch("/api/plan-inquiries",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+          const r=await fetch(portal?"/api/portal/plan-inquiries":"/api/plan-inquiries",{method:"POST",headers:{"Content-Type":"application/json",...(portal?{Authorization:"Bearer "+portal.token}:{})},body:JSON.stringify(body)})
           const j=await r.json();if(!r.ok)throw Error(typeof j.detail==="string"?j.detail:"Povpraševanja ni bilo mogoče shraniti.")
           setSent(true);open(false)
         }catch(e){setError(e instanceof Error?e.message:"Napaka povezave.")}finally{setBusy(false)}
       }}>
+        {portal?<div className="text-sm rounded-lg bg-slate-50 p-3"><strong>{portal.company}</strong><p>{portal.email}</p></div>:<>
         <label className="block text-sm">Naziv podjetja<input name="company" required maxLength={200} className={field}/></label>
-        <label className="block text-sm">E-naslov<input name="email" type="email" required maxLength={254} className={field}/></label>
+        <label className="block text-sm">E-naslov<input name="email" type="email" required maxLength={254} className={field}/></label></>}
         <label className="block text-sm">Sporočilo (neobvezno)<textarea name="message" rows={3} maxLength={2000} className={field}/></label>
         <button className={button} disabled={busy}>{busy?"Pošiljam …":"Pošlji povpraševanje"}</button>
         {error&&<p role="alert" className="text-red-700">{error}</p>}

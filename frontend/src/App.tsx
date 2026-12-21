@@ -1,5 +1,5 @@
 import {Work} from "./Work"
-import {Landing,Inbox,PlanCatalog,PlanInquiries,SubscriptionSettings,Support} from "./SaaS"
+import {Landing,Inbox,PlanInquiries,SubscriptionSettings,Support} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { inp, btnP, btnS, card } from "./uiStyles";
 import { useCallback, useEffect, useState, useRef } from "react";
@@ -157,7 +157,7 @@ function StatementEditor({value,disabled,onChange}:{value:any;disabled:boolean;o
 
 export default function App() {
   const [tok, setTok] = useState(localStorage.getItem("tok"));
-  const [tab, setTab] = useState<"racuni" | "minimax" | "dashboard" | "clients" | "employees" | "packages">("dashboard");
+  const [tab, setTab] = useState<"racuni" | "minimax" | "dashboard" | "clients" | "employees">("dashboard");
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [downloading, setDownloading] = useState(false);
   const [exportResult, setExportResult] = useState<{id: number | null; href?: string; filename?: string; message?: string; error?: boolean} | null>(null);
@@ -208,6 +208,11 @@ export default function App() {
   const admin = profile?.role === "admin";
   const scanner = profile?.role === "zaposleni" || (profile?.role === "racunovodja" && !profile.shared_access);
   const canApprove = admin;
+  const canConfirm = !!profile?.can_confirm;
+  const canMinimax = !!profile?.minimax_access;
+  const [mappingClient,setMappingClient]=useState("");
+  const [mappingOrg,setMappingOrg]=useState("");
+  const [mappingBusy,setMappingBusy]=useState(false);
   const canEdit = admin || profile?.role==="racunovodja" || profile?.role==="zaposleni";
   const [security,setSecurity]=useState(false);
   const [otpNeeded,setOtpNeeded]=useState(false);
@@ -217,7 +222,7 @@ export default function App() {
   useEffect(()=>{if(scanner)setTab("racuni");},[scanner]);
 
 
-  const logout = () => { setExportResult(null); setSecurity(false);setPw("");setOtp("");setOtpNeeded(false);setChallenge("");setNewPassword(""); batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setChecked(new Set()); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setOverview(null); setDash(null); setClientId(""); setKindFilter(""); setSuggestion(null); setTab("dashboard"); };
+  const logout = () => { setExportResult(null); setSecurity(false);setPw("");setOtp("");setOtpNeeded(false);setChallenge("");setNewPassword(""); batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setChecked(new Set()); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setOverview(null); setDash(null); setMappingClient(""); setMappingOrg(""); setClientId(""); setKindFilter(""); setSuggestion(null); setTab("dashboard"); };
   const api = async (path: string, opt: RequestInit = {}) => {
     const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), ...(tok ? { Authorization: "Bearer " + tok } : {}) } });
     if (r.status === 428) setSecurity(true);
@@ -238,6 +243,15 @@ export default function App() {
       const [st, stats, hist] = await Promise.all([api("/minimax/status"), api("/minimax/stats"), api("/minimax/history")].map(p => p.then(r => r.json())));
       setDash({ st, stats, hist });
     } catch (e: any) { setMsg(e.message); }
+  };
+  const saveMinimaxMapping = async () => {
+    if(!admin || !mappingClient || !mappingOrg || mappingBusy)return;
+    const company=clients.find(c=>String(c.id)===mappingClient);
+    const organization=dash?.st?.organizacije?.find((o:any)=>String(o.id)===mappingOrg);
+    if(!company||!organization||!window.confirm("Poveži "+company.name+" z organizacijo "+organization.ime+"? Pred potrditvijo preveri, da gre za isto podjetje."))return;
+    setMappingBusy(true);setMsg("");
+    try { await jpost("/minimax/companies/"+mappingClient,{organization_id:mappingOrg},"PUT");await refreshWorkspace();await loadDash();setMsg("Povezava podjetja je shranjena."); }
+    catch(e:any){setMsg(e.message);}finally{setMappingBusy(false);}
   };
   const getJson = async (path: string) => (await api(path)).json();
   const refreshWorkspace = async () => { const p = await getJson("/me"); setProfile(p);setClients(await getJson("/clients")); };
@@ -341,7 +355,7 @@ export default function App() {
   const downloadCsv = async () => { try { const b=await (await api("/invoices-xlsx")).blob();const url=URL.createObjectURL(b); const a=document.createElement("a");a.href=url;a.download="racuni.xlsx";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000); } catch(e:any){setMsg(e.message);} };
   const invoiceAction = async (action:string) => {if(!sel)return;setBusy(true);try {setSel(await (await api(`/invoices/${sel.id}/${action}?revision=${sel.revision}`,{method:"POST"})).json());setPrev(null);setDirty(false);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}};
 
-  useEffect(() => { if (tok && tab === "minimax") loadDash(); }, [tab, tok]);
+  useEffect(() => { if (tok && canMinimax && tab === "minimax") loadDash(); }, [tab, tok, canMinimax]);
 
   useEffect(()=>{
     let active=true; setSuggestion(null);
@@ -498,6 +512,21 @@ export default function App() {
     } catch (e: any) { setMsg(e.message); await load(); } finally { setBusy(false); }
   };
 
+  const sendInbox = async () => {
+    if(!sel||stale||!canMinimax||busy||!window.confirm("Potrjujem pregled originala in podatkov. Pošljem PDF v nabiralnik povezanega podjetja v Minimaxu?"))return;
+    setBusy(true);setMsg("");
+    try{
+      const approved=await save(true);
+      if(!approved)return;
+      await jpost("/invoices/"+approved.id+"/minimax/inbox",{revision:approved.revision});
+      setMsg("Račun je poslan v nabiralnik Minimax.");setPrev(null);
+    }catch(e:any){setMsg(e.message);}
+    finally{
+      try {await load();const rows=await getJson("/invoices") as Inv[];const current=rows.find(i=>i.id===sel.id);if(current)setSel(current);}catch{}
+      setBusy(false);
+    }
+  };
+
   /* ---------- prijava ---------- */
   if (security&&tok) return <main className="mx-auto max-w-3xl p-5">
     <AccountSecurity token={tok} onToken={next=>{localStorage.setItem("tok",next);setTok(next);}} onClose={()=>setSecurity(false)}/>
@@ -571,7 +600,7 @@ export default function App() {
   const stranka = prev?.stranka;
   const blocked = !!prev?.podvojen || prev?.vrsta !== "prejeti" || !prev?.povezano;
   const needPartner = prev && !stranka?.customer;
-  const canPush = !!prev && !blocked && (!needPartner || choice.create || !!choice.id);
+  const canPush = canMinimax && !!prev && !blocked && (!needPartner || choice.create || !!choice.id);
   const latest = sel ? list.find(i=>i.id===sel.id) : undefined;
   const stale = !!(sel && latest && (latest.revision>sel.revision || (latest.revision===sel.revision && latest.stanje!==sel.stanje)));
   const locked = stale || !canEdit || ["Osnutek v Minimaxu","V nabiralniku Minimax","Preveri prenos","Arhiviran","V obdelavi","Čaka na OCR"].includes(sel?.stanje || "");
@@ -671,8 +700,8 @@ export default function App() {
   return (
     <div className="portal flex flex-col">
       <PortalHeader identity={profile.display_name||profile.email} logout={logout} security={()=>setSecurity(true)}
-        nav={<>{([["dashboard","Pregled"],["racuni","Računi"],["clients","Stranke"],["employees","Sodelavci"],["minimax","Minimax"],["packages","Paketi"]] as const)
-          .filter(([t])=>(!scanner||t==="racuni")&&(t!=="employees"||admin)&&(t!=="minimax"||canApprove))
+        nav={<>{([["dashboard","Pregled"],["racuni","Računi"],["clients","Stranke"],["employees","Sodelavci"],["minimax","Minimax"]] as const)
+          .filter(([t])=>(!scanner||t==="racuni")&&(t!=="employees"||admin)&&(t!=="minimax"||canMinimax))
           .map(([t,label])=><button key={t} aria-current={tab===t?"page":undefined} onClick={()=>setTab(t)}>{label}</button>)}</>}/>
       <main className="portal-width flex-1 space-y-5 py-5 lg:py-8">
         {tab==="dashboard"&&<Summary label="Računovodstvo" title={"Pozdravljeni, "+profile.display_name}
@@ -688,7 +717,7 @@ export default function App() {
             {admin&&dbType==="sqlite"&&<span className="text-amber-700">SQLite: preveri trajno shranjevanje na Renderju.</span>}
           </div>
         </div>
-        {tab==="packages"&&<section className="space-y-5"><PlanCatalog/>{admin&&<SubscriptionSettings key={tok} token={tok} admin={admin}/>}</section>}
+        {tab==="employees"&&admin&&<details className={card+" p-5"}><summary className="cursor-pointer font-semibold">Nastavitve naročnine</summary><SubscriptionSettings key={tok} token={tok} admin={admin}/></details>}
         {tab==="dashboard"&&admin&&<PlanInquiries token={tok}/>}
         <Work key={"work-"+tok} token={tok} companies={clients} docs={list} admin={admin}/>
         {tab==="clients"&&admin&&<Inbox key={"inbox-"+tok} token={tok} accounts={employees}/> }
@@ -745,9 +774,9 @@ export default function App() {
               setEmployeeForm({...e,password:""});
               requestAnimationFrame(()=>document.getElementById("account-editor")?.scrollIntoView({block:"start"}));
             }}>{e.role==="stranka"?"Uredi dostop stranke":"Uredi"}</button>}</div></div>)}</section>}
-        {tab === "minimax" && (
+        {tab === "minimax" && canMinimax && (
           <section className="space-y-6">
-            <div><h1 className="text-2xl font-bold tracking-tight">Minimax</h1><p className="text-sm text-slate-500 mt-1">Stanje povezave, pregled prenosov in zgodovina.</p></div>
+            <div><h1 className="text-2xl font-bold tracking-tight">Minimax</h1><p className="text-sm text-slate-500 mt-1">Stanje povezave, povezovanje podjetij in pregled prenosov.</p></div>
             <div className={`${card} p-5 flex flex-wrap items-center justify-between gap-4`}>
               <div className="flex items-start gap-3">
                 <span className={`mt-1.5 h-2.5 w-2.5 rounded-full ${!dash ? "bg-slate-300" : dash.st.povezano ? "bg-emerald-500 shadow-[0_0_0_4px_rgba(16,185,129,0.2)]" : "bg-amber-500 shadow-[0_0_0_4px_rgba(245,158,11,0.2)]"}`} />
@@ -757,16 +786,26 @@ export default function App() {
                     {!dash ? "Preverjam …" : dash.st.povezano ? `Povezano${dash.st.organizacija ? ": " + dash.st.organizacija : ""}` : dash.st.sporocilo || "Ni povezano"}
                   </div>
                   {dash?.st?.sporocilo && dash.st.povezano && <div className="text-sm text-amber-600">{dash.st.sporocilo}</div>}
-                  {admin && dash?.st?.povezano && (dash.st.organizacije || []).map((o: any) => (
-                    <div key={o.id} className="text-sm text-slate-600 dark:text-slate-400">{o.ime}: <code className="rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-800">{o.id}</code></div>))}
+                  {dash?.st?.povezano&&<p className="text-sm">Povezanih podjetij: {dash.st.povezanih_podjetij??0}</p>}
+                  {admin&&dash?.st?.manjkajo?.length>0&&<div className="text-sm space-y-1"><p>V Render → Environment dodaj manjkajoče poverilnice:</p><ul>{dash.st.manjkajo.map((k:string)=><li key={k}><code>{k}</code></li>)}</ul><a href="https://dashboard.render.com/web/srv-dc7snhp7lnhs7387la1g" target="_blank" rel="noopener noreferrer" className="underline">Odpri Render</a></div>}
+                  {!admin&&dash&&!dash.st.povezano&&<p className="text-sm">Za nastavitev povezave se obrni na Domna.</p>}
                 </div>
               </div>
               <button className={btnS} onClick={loadDash}><Ico n="refresh" c="w-4 h-4" />Preveri povezavo</button>
             </div>
+            <div className={card+" p-5 space-y-3"}>
+              <h2 className="font-semibold">Podjetja in organizacije Minimax</h2>
+              {admin&&<><p className="text-sm text-slate-500">Poveži podjetje s pravo organizacijo. Enkratna nastavitev ne zahteva povezovanja uporabnikov portala.</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-sm">Podjetje v Račun AI<select className={inp} value={mappingClient} onChange={e=>{setMappingClient(e.target.value);setMappingOrg(clients.find(c=>String(c.id)===e.target.value)?.minimax_org||"");}}><option value="">Izberi podjetje</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+                <label className="text-sm">Organizacija v Minimaxu<select className={inp} value={mappingOrg} disabled={!dash?.st?.povezano} onChange={e=>setMappingOrg(e.target.value)}><option value="">Izberi organizacijo</option>{(dash?.st?.organizacije||[]).map((o:any)=><option key={o.id} value={o.id}>{o.ime} (ID {o.id})</option>)}</select></label>
+              </div><button className={btnP} disabled={!dash?.st?.povezano||!mappingClient||!mappingOrg||mappingBusy} onClick={saveMinimaxMapping}>{mappingBusy?"Povezujem …":"Poveži podjetje"}</button></>}
+              <div className="max-h-80 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">{clients.map(c=><div key={c.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span>{c.name}</span><span className={c.minimax_org?"text-teal-700 dark:text-teal-400":"text-slate-500"}>{c.minimax_org?"Povezava nastavljena · ID "+c.minimax_org:"Ni povezano"}</span></div>)}</div>
+            </div>
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
               {dash && ([["Prepoznani računi", "prepoznani", "file", "text-teal-600 bg-teal-50 dark:bg-teal-500/10 dark:text-teal-300"], ["Prejeti", "prejeti", "download", "text-indigo-600 bg-indigo-50 dark:bg-indigo-500/10 dark:text-indigo-300"],
                 ["Izdani", "izdani", "upload", "text-violet-600 bg-violet-50 dark:bg-violet-500/10 dark:text-violet-300"], ["Preneseni osnutki", "knjizeni", "check", "text-emerald-600 bg-emerald-50 dark:bg-emerald-500/10 dark:text-emerald-300"],
-                ["Čakajo na potrditev", "cakajo", "refresh", "text-amber-600 bg-amber-50 dark:bg-amber-500/10 dark:text-amber-300"], ["Neuspešni prenosi", "neuspesni", "alert", "text-red-600 bg-red-50 dark:bg-red-500/10 dark:text-red-300"]] as const).map(([l, k, ic, tone]) => (
+                ["V nabiralniku", "nabiralnik", "send", "text-teal-600 bg-teal-50 dark:bg-teal-500/10 dark:text-teal-300"], ["Čakajo na potrditev", "cakajo", "refresh", "text-amber-600 bg-amber-50 dark:bg-amber-500/10 dark:text-amber-300"], ["Neuspešni prenosi", "neuspesni", "alert", "text-red-600 bg-red-50 dark:bg-red-500/10 dark:text-red-300"]] as const).map(([l, k, ic, tone]) => (
                 <div key={k} className={`${card} p-4 flex items-center gap-4`}>
                   <div className={`grid h-11 w-11 place-items-center rounded-xl ${tone}`}><Ico n={ic} /></div>
                   <div><div className="text-2xl font-bold leading-none tracking-tight">{dash.stats[k]}</div><div className="mt-1 text-xs text-slate-500">{l}</div></div>
@@ -781,7 +820,7 @@ export default function App() {
                     <tr key={h.id} className="border-t border-slate-100 dark:border-slate-800">
                       <td className="whitespace-nowrap px-5 py-3 text-slate-600 dark:text-slate-400">{new Date(h.cas + "Z").toLocaleString("sl-SI")}</td>
                       <td className="px-3 break-all">{h.racun}</td>
-                      <td className="px-3"><Chip s={h.status === "ok" ? "Osnutek v Minimaxu" : "Napaka"} /></td>
+                      <td className="px-3"><Chip s={h.status === "ok" ? (h.kind==="nabiralnik"?"V nabiralniku Minimax":"Osnutek v Minimaxu") : h.status==="pending"||h.status==="unknown"?"Preveri prenos":"Napaka"} /></td>
                       <td className="px-3 break-words text-slate-600 dark:text-slate-400">{h.napaka || (h.minimax_id ? `Minimax ID ${h.minimax_id}` : "")}</td></tr>))}
                   </tbody>
                 </table>
@@ -960,8 +999,8 @@ export default function App() {
                   </div>)}
                 {canEdit && !sel.client_id && !locked && !dirty && suggestion && suggestion.invoiceId===sel.id && <div className="rounded-lg border border-teal-200 bg-teal-50 text-teal-900 p-3 space-y-2"><p className="font-semibold">Predlagana poslovna stranka: {suggestion.name}</p><p className="text-sm">Davčna številka: {suggestion.tax}. Pred dodelitvijo preveri original in kupca/dobavitelja.</p><button className={btnP} disabled={busy} onClick={async()=>{if(!window.confirm("Potrjuješ dodelitev dokumenta tej stranki?"))return;setBusy(true);try{const result=await (await jpost(`/invoices/${sel.id}/assign`,{client_id:suggestion.id,revision:sel.revision})).json();setSel(result);setSuggestion(null);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}}}>Potrdi predlagano stranko</button></div>}
                 {admin && !sel.client_id && !locked && clients.length>0 && <select className={inp} defaultValue="" onChange={async e=>{if(!e.target.value)return;try{setSel(await (await jpost(`/invoices/${sel.id}/assign`,{client_id:Number(e.target.value),revision:sel.revision})).json());await load();}catch(e:any){setMsg(e.message);}}}><option value="">Dodeli obstoječi račun poslovni stranki</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>}
-                {documentKind==="racun"&&canApprove&&sel.client_id&&<div className="rounded-lg border border-slate-200 p-3 space-y-2 dark:border-slate-700"><label className={lbl}>Interni predlog konta (ni knjiženje)</label><input className={inp} inputMode="numeric" maxLength={12} value={String(d.interni_konto||"")} disabled={locked||busy} onChange={e=>{setDirty(true);setSel({...sel,data:set(d,"interni_konto",e.target.value.replace(/[^0-9]/g,""))});setPrev(null);}}/><p className="text-xs text-slate-500">Ročni računovodski predlog za ta račun. Ne pošilja se v Minimax.</p></div>}
-                {documentKind==="racun"&&canEdit&&!locked&&hints.some(h=>h.invoiceId===sel.id&&h.revision===sel.revision)&&<div className="rounded-lg border border-teal-200 p-3 space-y-2"><h3 className="font-semibold">Predlogi iz potrjenih računov istega dobavitelja</h3><p className="text-xs text-slate-500">Predlog ni dokaz za trenutni račun. Preveri original; nič se ne spremeni samodejno.</p>{hints.filter(h=>h.invoiceId===sel.id&&h.revision===sel.revision&&(h.field!=="interni_konto"||canApprove)).map(h=><div key={h.field} className="flex flex-wrap gap-2 items-center text-sm"><span>{FIELDS.find(([p])=>p===h.field)?.[1]||"Interni konto"}: <b>{h.value}</b> · {h.samples} potrjenih računov</span><button className={btnS} disabled={busy} onClick={()=>{setSel({...sel,data:set(d,h.field,h.value)});setDirty(true);setPrev(null);setHints(old=>old.filter(x=>x.field!==h.field));}}>Uporabi predlog</button></div>)}</div>}
+                {documentKind==="racun"&&canConfirm&&sel.client_id&&<div className="rounded-lg border border-slate-200 p-3 space-y-2 dark:border-slate-700"><label className={lbl}>Interni predlog konta (ni knjiženje)</label><input className={inp} inputMode="numeric" maxLength={12} value={String(d.interni_konto||"")} disabled={locked||busy} onChange={e=>{setDirty(true);setSel({...sel,data:set(d,"interni_konto",e.target.value.replace(/[^0-9]/g,""))});setPrev(null);}}/><p className="text-xs text-slate-500">Ročni računovodski predlog za ta račun. Ne pošilja se v Minimax.</p></div>}
+                {documentKind==="racun"&&canEdit&&!locked&&hints.some(h=>h.invoiceId===sel.id&&h.revision===sel.revision)&&<div className="rounded-lg border border-teal-200 p-3 space-y-2"><h3 className="font-semibold">Predlogi iz potrjenih računov istega dobavitelja</h3><p className="text-xs text-slate-500">Predlog ni dokaz za trenutni račun. Preveri original; nič se ne spremeni samodejno.</p>{hints.filter(h=>h.invoiceId===sel.id&&h.revision===sel.revision&&(h.field!=="interni_konto"||canConfirm)).map(h=><div key={h.field} className="flex flex-wrap gap-2 items-center text-sm"><span>{FIELDS.find(([p])=>p===h.field)?.[1]||"Interni konto"}: <b>{h.value}</b> · {h.samples} potrjenih računov</span><button className={btnS} disabled={busy} onClick={()=>{setSel({...sel,data:set(d,h.field,h.value)});setDirty(true);setPrev(null);setHints(old=>old.filter(x=>x.field!==h.field));}}>Uporabi predlog</button></div>)}</div>}
                 <label className="block max-w-xs">Vrsta dokumenta
                   <select className={inp} value={documentKind} disabled={locked||busy} onChange={e=>{
                     setSel({...sel,data:{...d,vrsta_dokumenta:e.target.value}});
@@ -989,9 +1028,10 @@ export default function App() {
                 }}/>}
                 <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
                   <button className={btnS} disabled={locked||busy} onClick={() => save(false).catch(e => setMsg(e.message))}><Ico n="save" c="w-4 h-4" />Shrani</button>
-                  {documentKind==="racun" && !locked && canApprove && <button className={btnP} disabled={busy} onClick={openPreview}><Ico n="send" c="w-4 h-4" />Pregled pred prenosom v Minimax</button>}
+                  {documentKind==="racun" && !locked && canMinimax && <button className={btnP} disabled={busy} onClick={openPreview}><Ico n="send" c="w-4 h-4" />Pregled pred prenosom v Minimax</button>}
+                  {documentKind==="racun"&&!locked&&canMinimax&&sel.vrsta==="prejeti"&&clients.some(c=>c.id===sel.client_id&&c.minimax_org)&&<button className={btnS} disabled={busy||dirty} onClick={sendInbox}><Ico n="send" c="w-4 h-4"/>Potrdi in pošlji v nabiralnik Minimax</button>}
                   {!locked&&<button className={btnS} disabled={busy} onClick={()=>{if(window.confirm("Ponovni OCR prepiše trenutne podatke. Nadaljujem?"))invoiceAction("retry");}}>Ponovni OCR</button>}
-                  {documentKind==="racun"&&!locked&&canApprove&&<button className={btnS} onClick={()=>{if(window.confirm("Potrjujem pregled originala, podatkov in opozoril."))save(true).catch(e=>setMsg(e.message));}}>Potrdi račun</button>}
+                  {documentKind==="racun"&&!locked&&canConfirm&&<button className={btnS} onClick={()=>{if(window.confirm("Potrjujem pregled originala, podatkov in opozoril."))save(true).catch(e=>setMsg(e.message));}}>Potrdi račun</button>}
                   {!scanner&&<button className={btnS} disabled={dirty || busy || downloading} onClick={exportZip}><Ico n="download" c="w-4 h-4" />{downloading?"Pripravljam prenos …":documentKind==="dokument"?"Prenesi PDF":"Izvozi PDF in XML"}</button>}
                   {canApprove&&sel.status==="arhiviran"?<button className={btnS} onClick={()=>invoiceAction("restore")}>Obnovi</button>:canApprove&&<button className="ml-auto inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10" onClick={()=>remove().catch(e=>setMsg(e.message))}><Ico n="trash" c="w-4 h-4" />Arhiviraj</button>}
                 </div>
@@ -999,7 +1039,7 @@ export default function App() {
                 {!dirty && exportNotice(sel.id)}
                 {!scanner && dirty && documentKind==="bancni_izpisek" && <p className="text-sm text-slate-500">Pred izvozom shrani spremembe izpiska.</p>}
 
-                {prev && (
+                {prev && canMinimax && (
                   <div className="space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-5 dark:border-indigo-500/30 dark:bg-indigo-500/5">
                     <div className="flex items-center gap-2 font-semibold"><Ico n="link" c="w-5 h-5 text-indigo-600" />Pregled pred prenosom</div>
                     <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">

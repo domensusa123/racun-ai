@@ -357,8 +357,11 @@ def me(request:Request,u=Depends(authenticated_user)):
         }
         if u.role=="racunovodja" and shared(u):
             allowed.update({("POST","/api/invoices/export-batch"),("GET","/api/invoices-csv"),("GET","/api/invoices-xlsx")})
+        if can_minimax(u):
+            allowed.update({("GET","/api/minimax/status"),("GET","/api/minimax/stats"),("GET","/api/minimax/history")})
         scan_route = (
-            (u.role=="racunovodja" and shared(u) and method=="GET" and re.fullmatch(r"/api/invoices/[0-9]+/export",path))
+            (can_minimax(u) and method=="POST" and re.fullmatch(r"/api/invoices/[0-9]+/minimax(?:/preview|/inbox)?",path))
+            or (u.role=="racunovodja" and shared(u) and method=="GET" and re.fullmatch(r"/api/invoices/[0-9]+/export",path))
             or (method=="PUT" and re.fullmatch(r"/api/invoices/[0-9]+",path))
             or (method=="GET" and re.fullmatch(r"/api/invoices/[0-9]+/(document|review-hints|client-suggestion|duplicates)",path))
             or (method=="POST" and re.fullmatch(r"/api/invoices/[0-9]+/(retry|assign)",path))
@@ -791,6 +794,18 @@ def shared(u):
     return u.role == "admin" or (may_share(u) and bool(u.shared_access))
 
 
+def can_minimax(u):
+    return u.org_id==1 and (u.role=="admin" or (u.role=="racunovodja" and shared(u)))
+
+
+def can_confirm(u):
+    return u.role=="admin" or can_minimax(u)
+
+
+def require_minimax(u):
+    if not can_minimax(u): raise HTTPException(403,"Za Minimax nimaš pravic.")
+
+
 def visible(s,u):
     q = s.query(Invoice)
     if shared(u): return q
@@ -958,7 +973,7 @@ def portal_snapshot(response:Response,u=Depends(portal_me),s=Depends(db),month:s
         Push.invoice_id.in_([i.id for i in rows])
     ).order_by(Push.id).all():
         deliveries[iid] = "draft" if status == "ok" and kind != "nabiralnik" else status
-    return {"company_id":c.id,"account_id":u.id,"months":months,"count":query.count(),"company":c.name,"connected":u.org_id==1 and mm_ready(c),
+    return {"company_id":c.id,"account_id":u.id,"contact_email":u.email,"months":months,"count":query.count(),"company":c.name,"connected":u.org_id==1 and mm_ready(c),
             "documents":[portal_row(i, deliveries.get(i.id)) for i in rows]}
 
 
@@ -1009,7 +1024,12 @@ def portal_send(iid: int, b: InboxSend, u=Depends(portal_me), s=Depends(db)):
     i = s.query(Invoice).filter_by(id=iid, client_id=company.id, user_id=u.id).first()
     if not i:
         raise HTTPException(404, "Dokument ni dostopen.")
-    if not mm_ready(company):
+    return send_to_minimax_inbox(s,u,i,company)
+
+
+def send_to_minimax_inbox(s,u,i,company):
+    # Both callers hold the write lock and verify their specific access.
+    if not company or not mm_ready(company):
         raise HTTPException(409, "Podjetje še ni povezano z Minimaxom.")
     if i.status not in ("pregled", "potrjen") or documents.kind(i.data or {}) != documents.INVOICE:
         raise HTTPException(409, "Za pošiljanje mora biti dokument prepoznan kot račun.")
@@ -1024,6 +1044,7 @@ def portal_send(iid: int, b: InboxSend, u=Depends(portal_me), s=Depends(db)):
         raise HTTPException(422, "Slike ni bilo mogoče pretvoriti. Naloži dokument kot PDF.") from None
     push = Push(invoice_id=i.id, user_id=u.id, status="pending", kind="nabiralnik")
     s.add(push)
+    i.revision+=1
     s.flush()
     push_id = push.id
     client = _minimax_client(s,u,{"push":push_id},company)
@@ -1050,6 +1071,24 @@ def portal_send(iid: int, b: InboxSend, u=Depends(portal_me), s=Depends(db)):
     audit(s,u,"poslan_v_nabiralnik",i)
     s.commit()
     return {"ok": True}
+
+
+class InboxTransfer(BaseModel):
+    revision:int
+
+
+@app.post("/api/invoices/{iid}/minimax/inbox")
+def accountant_inbox(iid:int,b:InboxTransfer,u=Depends(me),s=Depends(db)):
+    require_minimax(u)
+    write_lock(s)
+    if engine.dialect.name=="sqlite": s.execute(text("UPDATE invoices SET revision=revision WHERE 0"))
+    s.refresh(u)
+    if not u.active or not can_minimax(u): raise HTTPException(403,"Dostop ni več dovoljen.")
+    i=own(s,u,iid); s.refresh(i); check_revision(i,b.revision)
+    c=company_for(s,i)
+    if i.status!="potrjen" or not c or kind_of(i.data or {},c)!="prejeti":
+        raise HTTPException(409,"Za nabiralnik potrdi prejeti račun in dodeli podjetje z davčno številko.")
+    return send_to_minimax_inbox(s,u,i,c)
 
 
 @app.post("/api/email-ingest/{mailbox}")
@@ -1226,7 +1265,7 @@ def update(iid: int, b: Upd, u=Depends(me), s=Depends(db)):
     require(u,"racunovodja","zaposleni")
     write_lock(s); i=own(s,u,iid); editable(s,i)
     if b.revision is None or b.revision != i.revision: raise HTTPException(409,"Račun se je spremenil. Osveži seznam.")
-    if b.confirm: require(u)
+    if b.confirm and not can_confirm(u): raise HTTPException(403,"Za potrjevanje računov nimaš pravic.")
     kind = b.data.get("vrsta_dokumenta", documents.kind(i.data or {}))
     if kind not in (documents.INVOICE, documents.OTHER, documents.STATEMENT, documents.UNKNOWN):
         raise HTTPException(400, "Neveljavna vrsta dokumenta.")
@@ -1242,7 +1281,7 @@ def update(iid: int, b: Upd, u=Depends(me), s=Depends(db)):
     w = document_warnings(d)
     account=d.get("interni_konto") or ""
     if not isinstance(account,str) or (account and not re.fullmatch(r"[0-9]{2,12}",account)): raise HTTPException(400,"Interni konto mora imeti 2–12 številk.")
-    if account!=((i.data or {}).get("interni_konto") or ""): require(u)
+    if account!=((i.data or {}).get("interni_konto") or "") and not can_confirm(u): raise HTTPException(403,"Za spremembo konta nimaš pravic.")
     if b.confirm and (not d.get("stevilka_racuna") or not d.get("datum_racuna") or dec(d.get("skupaj_bruto")) is None or any(w.startswith("Neveljaven datum") for w in w)): raise HTTPException(400,"Dopolni številko, datum izdaje in bruto znesek.")
     if b.confirm and w and not b.acknowledge: raise HTTPException(400,"Najprej potrdi pregled opozoril.")
     changed=[k for k in set(i.data or {})|set(d) if (i.data or {}).get(k)!=d.get(k)]
@@ -1394,13 +1433,16 @@ def _find_partner(c, d):
 
 @app.get("/api/minimax/status")
 def mm_status(u=Depends(me), s=Depends(db)):
-    require(u,"racunovodja")
+    require_minimax(u)
     if not minimax.has_credentials():
-        return {"nastavljeno": False, "povezano": False, "sporocilo": "Poverilnice za Minimax še niso vnesene na strežniku."}
+        return {"nastavljeno": False, "povezano": False, "sporocilo": "Poverilnice za Minimax še niso vnesene na strežniku.",
+                **({"manjkajo":[k for k in minimax.KEYS[:4] if not os.getenv(k)]} if u.role=="admin" else {})}
     try:
         st = _minimax_client(s, u, {}).status(); s.commit()
-        msg = None if minimax.configured() else "Povezava deluje. ID organizacije vpiši pri podjetju v zavihku Stranke."
-        return {"nastavljeno": minimax.configured(), "povezano": True, "sporocilo": msg, **(st if u.role=="admin" else {"organizacija":None})}
+        mapped=s.query(func.count(ClientCompany.id)).filter(ClientCompany.minimax_org!="",ClientCompany.minimax_org!=None).scalar()
+        msg = None if mapped or minimax.configured() else "Povezava deluje. Administrator naj poveže podjetja z organizacijami Minimax."
+        return {"nastavljeno": True, "povezano": True, "sporocilo": msg, "povezanih_podjetij":mapped,
+                **(st if u.role=="admin" else {"organizacija":None})}
     except Exception as e:
         s.commit()
         return {"nastavljeno": True, "povezano": False, "sporocilo": "Povezava ni uspela. Preveri nastavitve strežnika."}
@@ -1408,27 +1450,29 @@ def mm_status(u=Depends(me), s=Depends(db)):
 
 @app.get("/api/minimax/stats")
 def mm_stats(u=Depends(me), s=Depends(db)):
+    require_minimax(u)
     return minimax_stats_rows([out(i,s) for i in visible(s,u).options(defer(Invoice.file)).all()])
 
 
 def minimax_stats_rows(o):
     n = lambda f: sum(1 for x in o if f(x))
     return {"prepoznani": len(o), "prejeti": n(lambda x: x["vrsta"] == "prejeti"), "izdani": n(lambda x: x["vrsta"] == "izdani"),
-            "knjizeni": n(lambda x: x["stanje"] == "Osnutek v Minimaxu"), "cakajo": n(lambda x: x["stanje"] in ("Čaka na pregled", "Pripravljen za prenos")),
+            "knjizeni": n(lambda x: x["stanje"] == "Osnutek v Minimaxu"), "nabiralnik":n(lambda x:x["stanje"]=="V nabiralniku Minimax"), "cakajo": n(lambda x: x["stanje"] in ("Čaka na pregled", "Pripravljen za prenos")),
             "neuspesni": n(lambda x: x["stanje"] in ("Napaka","Preveri prenos"))}
 
 
 @app.get("/api/minimax/history")
 def mm_history(u=Depends(me), s=Depends(db)):
+    require_minimax(u)
     rows = s.query(Push).filter(Push.invoice_id.in_(visible(s,u).with_entities(Invoice.id))).order_by(Push.id.desc()).limit(200).all()
     names = {i.id: i.filename for i in s.query(Invoice.id, Invoice.filename).filter(Invoice.id.in_([r.invoice_id for r in rows] or [0]))}
-    return [{"id": r.id, "racun": names.get(r.invoice_id, "(izbrisan)"), "invoice_id": r.invoice_id, "status": r.status,
+    return [{"id": r.id, "racun": names.get(r.invoice_id, "(izbrisan)"), "invoice_id": r.invoice_id, "status": r.status, "kind":r.kind,
              "minimax_id": r.minimax_id, "napaka": r.error, "cas": r.created.isoformat()} for r in rows]
 
 
 @app.post("/api/invoices/{iid}/minimax/preview")
 def mm_preview(iid: int, u=Depends(me), s=Depends(db)):
-    require(u,"racunovodja"); i = own(s, u, iid); d = i.data or {}; company=company_for(s,i)
+    require_minimax(u); i = own(s, u, iid); d = i.data or {}; company=company_for(s,i)
     if documents.kind(d) != documents.INVOICE: raise HTTPException(409, "Dokument ni račun.")
     r = {"vrsta": kind_of(d,company), "opozorila": [], "stranka": None, "podvojen": None, "povezano": mm_ready(company)}
     if not mm_ready(company):
@@ -1467,7 +1511,7 @@ class PushIn(BaseModel):
 
 @app.post("/api/invoices/{iid}/minimax")
 def mm_push(iid: int, b: PushIn, u=Depends(me), s=Depends(db)):
-    require(u,"racunovodja"); i = own(s, u, iid); check_revision(i,b.revision); d = i.data or {}; company=company_for(s,i)
+    require_minimax(u); i = own(s, u, iid); check_revision(i,b.revision); d = i.data or {}; company=company_for(s,i)
     if not mm_ready(company):
         raise HTTPException(400, "Povezava z Minimaxom še ni nastavljena na strežniku.")
     if documents.kind(d) != documents.INVOICE or i.status != "potrjen":
@@ -1644,7 +1688,7 @@ def export_batch(b: BatchExport, u=Depends(me), s=Depends(db)):
 
 @app.get("/api/me")
 def profile(u=Depends(me)):
-    return {"id":u.id,"email":u.email,"role":u.role,"display_name":u.display_name,"shared_access":shared(u),"org_id":u.org_id}
+    return {"id":u.id,"email":u.email,"role":u.role,"display_name":u.display_name,"shared_access":shared(u),"org_id":u.org_id,"minimax_access":can_minimax(u),"can_confirm":can_confirm(u)}
 
 
 class CompanyIn(BaseModel):
@@ -1695,6 +1739,28 @@ def create_company(b:CompanyIn,u=Depends(me),s=Depends(db)):
 @app.put("/api/clients/{cid}")
 def edit_company(cid:int,b:CompanyIn,u=Depends(me),s=Depends(db)):
     require(u); return save_company(b,s,u,can_client(s,u,cid))
+
+
+class MinimaxMapping(BaseModel):
+    organization_id:str=Field(pattern="^[0-9]+$",max_length=40)
+
+
+@app.put("/api/minimax/companies/{cid}")
+def map_minimax_company(cid:int,b:MinimaxMapping,u=Depends(me),s=Depends(db)):
+    require(u); require_minimax(u)
+    c=can_client(s,u,cid)
+    if not minimax.has_credentials(): raise HTTPException(409,"Najprej nastavi povezavo z Minimaxom.")
+    try:
+        if not _minimax_client(s,u,{}).can_access_organisation(b.organization_id):
+            raise HTTPException(409,"Organizacija ni dostopna prek Minimax API-ja.")
+    except HTTPException: raise
+    except Exception: raise HTTPException(502,"Dostopa do organizacije ni bilo mogoče preveriti.") from None
+    write_lock(s)
+    if engine.dialect.name=="sqlite": s.execute(text("UPDATE clients SET id=id WHERE 0"))
+    s.refresh(c)
+    values=company_out(c)
+    values["minimax_org"]=b.organization_id
+    return save_company(CompanyIn(**values),s,u,c)
 
 
 class EmployeeIn(BaseModel):
@@ -1970,7 +2036,7 @@ def workspace(response:Response, since:str="", view:str="dashboard", actor_id:in
         return {"unchanged":True,"version":version}
     rows=list_(u,s)
     result={"version":version,"profile":profile(u),"clients":clients(u,s),"invoices":rows,"overview":dashboard_rows(rows),"events":audit_list(u,s,actor_id) if view=="audit" and u.role not in ("racunovodja","zaposleni") else None}
-    if view=="minimax" and u.role=="admin":
+    if view=="minimax" and can_minimax(u):
         result["minimax"]={"stats":minimax_stats_rows(rows),"hist":mm_history(u,s)}
     if shared(u):
         result["team"]=[{"id":x.id,"name":x.display_name or f"Uporabnik #{x.id}"} for x in s.query(User).order_by(User.display_name,User.id)]
@@ -2036,6 +2102,28 @@ def submit_inquiry(b:InquiryIn,request:Request,s=Depends(db)):
     verification.limit(s,"inquiry-email:"+email,5,3600)
     tenancy.set_scope(s,1)
     s.add(PlanInquiry(org_id=1,plan=b.plan,company=company,email=email,message=b.message.strip()))
+    s.commit()
+    return {"ok":True}
+
+
+class PortalInquiryIn(BaseModel):
+    plan:str=Field(max_length=40)
+    message:str=Field(default="",max_length=2000)
+
+
+@app.post("/api/portal/plan-inquiries",status_code=201)
+def portal_inquiry(b:PortalInquiryIn,u=Depends(portal_me),s=Depends(db)):
+    if b.plan=="TRIAL" or not s.get(billing.Plan,b.plan):
+        raise HTTPException(400,"Neveljaven paket.")
+    company=portal_company(s,u)
+    # Use the registered portal identity, not a free-text email or company name.
+    verification.limit(s,"portal-inquiry:"+str(u.id),5,3600)
+    # Inquiries target the provider's office, like the existing public form.
+    email=u.email; name=company.name
+    if u.org_id!=1:
+        # Other accounting organizations must not send customer records to this office.
+        raise HTTPException(403,"Za pakete se obrnite na svojega računovodjo.")
+    s.add(PlanInquiry(org_id=1,plan=b.plan,company=name,email=email,message=b.message.strip()))
     s.commit()
     return {"ok":True}
 

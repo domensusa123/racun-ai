@@ -83,32 +83,33 @@ class Client:
         return r
 
     # --- stanje povezave
-    def status(self):
-        rows = self.request("GET", "currentuser/orgs").json()
-        rows = rows if isinstance(rows, list) else (rows or {}).get("Rows", [])
-        lst, ours = [], None
-        for x in rows:
-            o = x.get("Organisation") or x
-            oid, name = o.get("ID") or o.get("OrganisationId"), o.get("Name")
-            lst.append({"id": oid, "ime": name})
-            if str(oid) == os.environ.get("MINIMAX_ORG_ID", ""):
-                ours = name
-        return {"organizacija": ours, "najdena": ours is not None, "organizacije": lst}
-
-    def can_access_organisation(self, org_id):
+    def _organisations(self):
         page, page_size = 1, 100
+        seen = set()
         while True:
             result = self.request("GET", "currentuser/orgs", params={
                 "CurrentPage": page, "PageSize": page_size,
             }).json()
-            rows = result if isinstance(result, list) else result.get("Rows", [])
+            rows = result if isinstance(result, list) else (result or {}).get("Rows", [])
             for row in rows:
                 org = row.get("Organisation") or row
-                if str(org.get("ID") or org.get("OrganisationId")) == str(org_id):
-                    return str(row.get("APIAccess") or "").upper() not in {"N", "NO", "FALSE"}
+                oid = org.get("ID") or org.get("OrganisationId")
+                if oid is None or str(oid) in seen:
+                    continue
+                seen.add(str(oid))
+                if str(row.get("APIAccess") or "").upper() not in {"N", "NO", "FALSE"}:
+                    yield {"id": oid, "ime": org.get("Name")}
             if isinstance(result, list) or not rows or page * (result.get("PageSize") or page_size) >= result.get("TotalRows", 0):
-                return False
+                return
             page += 1
+
+    def status(self):
+        lst = list(self._organisations())
+        ours = next((o["ime"] for o in lst if str(o["id"]) == os.environ.get("MINIMAX_ORG_ID", "")), None)
+        return {"organizacija": ours, "najdena": ours is not None, "organizacije": lst}
+
+    def can_access_organisation(self, org_id):
+        return any(str(o["id"]) == str(org_id) for o in self._organisations())
 
     def add_inbox_invoice(self, label, pdf, description):
         response = self.request("POST", f"orgs/{self.org_id}/inbox", json={

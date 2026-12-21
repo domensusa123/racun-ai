@@ -135,6 +135,7 @@ export function Landing(){
           </div>
           <Support/>
           {c?.contact&&<a className="block break-all underline" href={"mailto:"+c.contact}>{c.contact}</a>}
+          <p className="text-sm"><strong>Spletna stran:</strong> <a className="break-all underline underline-offset-2" href="https://www.racunovodski-servis-domen.si/" target="_blank" rel="noopener noreferrer">www.racunovodski-servis-domen.si</a></p>
         </div></div>
       <form id="preizkus" className="bg-white border rounded-2xl p-6 space-y-3" onSubmit={async e=>{
         e.preventDefault()

@@ -1,13 +1,14 @@
 import {Work} from "./Work"
 import {Camera} from "./Camera"
-import {Inbox} from "./SaaS"
+import {Inbox,Support} from "./SaaS"
+import {Code} from "./Recovery"
 import AccountSecurity from "./AccountSecurity";
 import { useEffect, useState } from "react";
 import {Wordmark,PortalHeader,Summary,UploadMark} from "./PortalLayout"
 import { inp as field, btnP as button, btnS, card } from "./uiStyles";
 
 type PortalDocument = {id:number; filename:string; created:string; kind:string|null; status:string; delivery:string|null};
-type Snapshot = {account_id?:number;company_id?:number;months?:{month:string,total:number}[];count?:number;company:string; connected:boolean; pending?:boolean; documents:PortalDocument[]};
+type Snapshot = {account_id?:number;company_id?:number;months?:{month:string,total:number}[];count?:number;company:string; connected:boolean; setup_required?:boolean; documents:PortalDocument[]};
 const labels: Record<string,string> = {
   racun:"Račun", dokument:"Dokument", bancni_izpisek:"Bančni izpisek",
   neznano:"Vrsta potrebuje pregled", ocr_caka:"Čaka na obdelavo",
@@ -33,6 +34,7 @@ export default function ClientPortal() {
   const [token,setToken] = useState(()=>sessionStorage.getItem("portalToken") || "");
   const [snapshot,setSnapshot] = useState<Snapshot|null>(null);
   const [company,setCompany] = useState("");
+  const [register,setRegister]=useState(false);
   const [security,setSecurity] = useState(false);
   const [picked,setPicked]=useState("")
   const [busy,setBusy] = useState(false);
@@ -113,29 +115,43 @@ export default function ClientPortal() {
       <h1 className="text-4xl font-bold tracking-tight">Portal za stranke</h1>
       <p className="text-slate-600 dark:text-slate-300">Oddajte dokumente, spremljajte obdelavo in pišite računovodji.</p>
       {message&&<p role="status">{message}</p>}
-      <a className={button} href="/?login">Prijava v Račun AI →</a>
+      {register?<form className="space-y-3" onSubmit={event=>{
+        event.preventDefault();const body=Object.fromEntries(new FormData(event.currentTarget));
+        void action(async()=>{
+          const result=await request("/auth/register-client","",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+          sessionStorage.setItem("portalToken",result.token);setToken(result.token);setRegister(false);setMessage("Registracija je zaključena. Mapa podjetja je pripravljena.");
+        });
+      }}>
+        <label className="block text-sm">Naziv podjetja<input className={field} name="company" required maxLength={200}/></label>
+        <label className="block text-sm">E-naslov<input className={field} name="email" type="email" required maxLength={254}/></label>
+        <label className="block text-sm">Geslo (vsaj 10 znakov)<input className={field} name="password" type="password" autoComplete="new-password" required minLength={10} maxLength={256}/></label>
+        <Code purpose="client"/>
+        <button className={button} disabled={busy}>Ustvari račun</button><button type="button" className={btnS} onClick={()=>setRegister(false)}>Nazaj</button>
+      </form>:<div className="flex flex-wrap gap-3"><a className={button} href="/?login">Prijava v Račun AI →</a><button type="button" className={btnS} onClick={()=>setRegister(true)}>Registracija stranke</button></div>}
+      <Support/>
     </section>
   </main>
   const docs=snapshot?.documents??[]
   return <div className="portal">
     <PortalHeader busy={busy} security={()=>setSecurity(true)}
-      nav={snapshot&&!snapshot.pending&&<>
+      nav={snapshot&&!snapshot.setup_required&&<>
         <a href="#nalaganje">Nalaganje</a><a href="#dokumenti">Dokumenti</a><a href="#sporocila">Sporočila</a>
       </>}
       logout={()=>{
           sessionStorage.removeItem("portalToken"); setToken(""); setSnapshot(null); setCompany(""); setMessage(""); setSecurity(false);
       }}/>
     <main className="portal-width space-y-5 py-5 lg:py-8">
+      <div className="text-right text-slate-600 dark:text-slate-300"><Support/></div>
       {message && <p role="status" className={`${card} whitespace-pre-line p-4 text-sm`}>{message}</p>}
       {security&&token&&<AccountSecurity token={token}
         onToken={next=>{sessionStorage.setItem("portalToken",next);setToken(next);}}
         onClose={()=>setSecurity(false)}/>}
-      {snapshot?.pending && <section className={`${card} space-y-2 p-5`}>
-        <h2 className="font-bold">Čaka na dodelitev podjetja</h2>
-        <p>Registracija je zaključena. Ko računovodja poveže tvoje podjetje, lahko začneš nalagati dokumente.</p>
-      </section>}
-      {snapshot && !snapshot.pending && <>
-        <Summary title={snapshot.company} label="Portal za stranke"
+      {snapshot?.setup_required&&<form className={card+" p-5 space-y-3"} onSubmit={event=>{
+        event.preventDefault();const body=Object.fromEntries(new FormData(event.currentTarget));
+        void action(async()=>{await request("/portal/company",token,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});await refresh(token);});
+      }}><h2 className="font-bold">Ustvarite svojo mapo podjetja</h2><p>Vpišite naziv podjetja in takoj začnite nalagati dokumente.</p><input name="company" required maxLength={200} defaultValue={snapshot.company} className={field} aria-label="Naziv podjetja"/><button className={button} disabled={busy}>Ustvari mapo</button></form>}
+      {snapshot && !snapshot.setup_required && <>
+        <Summary title={snapshot.company} label="Moja mapa podjetja"
           action={<a className="portal-cta" href="#nalaganje">+ Naloži dokumente</a>}
           stats={[["Prikazani dokumenti",docs.length],["V obdelavi",docs.filter(d=>["ocr_caka","obdelava"].includes(d.status)).length],
             ["Za pregled",docs.filter(d=>d.status==="pregled").length],["Potrjeni",docs.filter(d=>d.status==="potrjen").length]]}/>

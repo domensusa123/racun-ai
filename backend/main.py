@@ -30,6 +30,8 @@ MAX_FILE_MB = 50
 MAX_BYTES, MAX_FILES = MAX_FILE_MB * 1024 * 1024, max(1,min(100,int(os.getenv("MAX_FILES","50"))))
 DB_URL = os.environ.get("DATABASE_URL", "sqlite:///./app.db")
 DB_URL = re.sub(r"^postgres(ql)?://", "postgresql+psycopg2://", DB_URL)   # Render/Heroku format
+PRIMARY_ADMIN_EMAIL = os.getenv("PRIMARY_ADMIN_EMAIL", "domen.susa@gmail.com").strip().lower()
+OFFICE_ACCOUNTANTS = { "maja.susa@racunovodski-servis-domen.si", "mirko.susa@racunovodski-servis-domen.si", "urska.jenko@racunovodski-servis-domen.si" }
 INVITE = os.environ.get("INVITE_CODE", "")   # če je nastavljena, se lahko registrira samo, kdor jo pozna
 engine = create_engine(DB_URL, pool_pre_ping=True)
 SessionLocal, Base = sessionmaker(engine), declarative_base()
@@ -56,6 +58,7 @@ class User(tenancy.Scoped, Base):
     pw = Column(String)
     display_name = Column(String(120), default="", nullable=False)
     requested_company = Column(String(200), default="", nullable=False)
+    portal_removed = Column(Boolean, default=False, nullable=False)
     role = Column(String, default="racunovodja")
     active = Column(Boolean, default=True)
     session_version = Column(Integer, default=0)
@@ -170,6 +173,27 @@ class Work(tenancy.Scoped, Base):
     created=Column(DateTime,default=datetime.utcnow)
 
 
+class PlanInquiry(tenancy.Scoped, Base):
+    __tablename__="plan_inquiries"
+    id=Column(Integer,primary_key=True)
+    plan=Column(String(40),nullable=False)
+    company=Column(String(200),nullable=False)
+    email=Column(String(254),nullable=False)
+    message=Column(Text,nullable=False,default="")
+    created=Column(DateTime,default=datetime.utcnow,nullable=False)
+
+
+def provision_portal(s,user):
+    """Create an isolated folder; never join another customer's company by name."""
+    company = ClientCompany(org_id=user.org_id, name=user.requested_company,
+                            tax=f"PORTAL-{user.id}", contact=user.email)
+    s.add(company); s.flush()
+    s.add(Assignment(org_id=user.org_id,user_id=user.id,client_id=company.id))
+    s.add(Audit(org_id=user.org_id,user_id=user.id,client_id=company.id,
+                action="portal_samodejno_povezan",details={}))
+    return company
+
+
 class Branding(tenancy.Scoped, Base):
     __tablename__="branding"
     org_id=Column(Integer,ForeignKey("organizations.id"),primary_key=True)
@@ -179,7 +203,7 @@ class Branding(tenancy.Scoped, Base):
 def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
     additions = {"users": {"password_change": "BOOLEAN DEFAULT FALSE NOT NULL",
-                           "totp_secret": "TEXT", "totp_counter": "INTEGER DEFAULT -1 NOT NULL",
+                           "portal_removed": "BOOLEAN DEFAULT FALSE NOT NULL", "totp_secret": "TEXT", "totp_counter": "INTEGER DEFAULT -1 NOT NULL",
                            "recovery_hashes": "JSON", "requested_company": "VARCHAR(200) DEFAULT '' NOT NULL", "display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
                  "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "ocr_job":"INTEGER DEFAULT 0 NOT NULL","ocr_lease": "TIMESTAMP"}}
     with engine.begin() as conn:
@@ -199,6 +223,7 @@ def migrate():
         verification.Base.metadata.create_all(conn)
         conn.execute(text("CREATE TABLE IF NOT EXISTS trial_claims (identity_hash VARCHAR(64) PRIMARY KEY)"))
         billing.migrate(conn)
+        conn.execute(text("CREATE TABLE IF NOT EXISTS office_role_migrations (email VARCHAR(254) PRIMARY KEY)"))
         tenancy.constraints(conn)
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_clients_org_tax ON clients(org_id,tax)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_work_org_due ON work_items(org_id,done,due)"))
@@ -208,12 +233,43 @@ def migrate():
         if conn.dialect.name=="postgresql":
             conn.execute(text("ALTER TABLE clients DROP CONSTRAINT IF EXISTS clients_tax_key"))
         tenancy.policies(conn,(Organization,User,ClientCompany,Invoice,Push,ApiLog,DocHash,
-            Assignment,Audit,Message,OrgSettings,Work,Branding,billing.Subscription,billing.Period,billing.Change,billing.Attempt,payments.Merchant,payments.Receipt,payments.Extra))
-    admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
-    if admin_email:
-        with SessionLocal() as dbs:
-            u = dbs.query(User).filter_by(email=admin_email,org_id=1).first()
-            if u and u.role not in ("admin","stranka"): u.role = "admin"; dbs.commit()
+            Assignment,Audit,Message,OrgSettings,Work,Branding,PlanInquiry,billing.Subscription,billing.Period,billing.Change,billing.Attempt,payments.Merchant,payments.Receipt,payments.Extra))
+    # All account changes are confined to the legacy accounting office (org 1).
+    # If Domen has not created a staff account yet, retain the previous admin
+    # rather than locking the office out. Never promote by display name.
+    with SessionLocal() as dbs:
+        if engine.dialect.name=="postgresql":
+            dbs.execute(text("SELECT pg_advisory_xact_lock(910582)"))
+        elif engine.dialect.name=="sqlite":
+            dbs.execute(text("UPDATE users SET id=id WHERE 0"))
+        primary = dbs.query(User).filter_by(email=PRIMARY_ADMIN_EMAIL,org_id=1,active=True).first()
+        if primary and primary.role!="stranka":
+            if primary.role!="admin":
+                primary.role="admin"; primary.session_version=(primary.session_version or 0)+1
+            for colleague in dbs.query(User).filter(User.org_id==1,User.id!=primary.id,User.role!="stranka"):
+                # Existing admin privileges are reduced, not expanded.
+                if colleague.role=="admin":
+                    colleague.role="racunovodja"; colleague.shared_access=colleague.email in OFFICE_ACCOUNTANTS
+                    colleague.session_version=(colleague.session_version or 0)+1
+        else:
+            old_email=os.getenv("ADMIN_EMAIL","").strip().lower()
+            u=dbs.query(User).filter_by(email=old_email,org_id=1).first() if old_email else None
+            if u and u.role not in ("admin","stranka"):
+                u.role="admin"
+        # Explicitly confirmed staff email addresses, not changeable display names.
+        for colleague in dbs.query(User).filter(User.org_id==1,User.email.in_(OFFICE_ACCOUNTANTS),User.role!="stranka"):
+            if not dbs.execute(text("SELECT email FROM office_role_migrations WHERE email=:email"),{"email":colleague.email}).first():
+                # Do not demote the last admin if the primary account is absent.
+                if colleague.role=="admin" and not (primary and primary.role=="admin"): continue
+                colleague.role="racunovodja"; colleague.shared_access=True
+                colleague.session_version=(colleague.session_version or 0)+1
+                dbs.execute(text("INSERT INTO office_role_migrations(email) VALUES (:email)"),{"email":colleague.email})
+        # Backfill previously registered but unlinked client accounts.
+        pending=dbs.query(User).filter(User.role=="stranka",User.active==True,User.portal_removed==False,
+            User.requested_company!="",~User.id.in_(dbs.query(Assignment.user_id))).all()
+        for user in pending:
+            provision_portal(dbs,user)
+        dbs.commit()
 
 migrate()
 app = FastAPI(title="Račun AI")
@@ -276,7 +332,7 @@ def authenticated_user(request:Request,authorization: str = Header(""), s=Depend
     except Exception:
         raise HTTPException(401, "Prijava je potekla.")
     u = s.get(User, uid)
-    if not u or not u.active or u.session_version != claims.get("v", 0):
+    if not u or not u.active or u.portal_removed or u.session_version != claims.get("v", 0):
         raise HTTPException(401, "Neznan uporabnik.")
     tenancy.set_scope(s,u.org_id)
     if getattr(s.get(payments.Merchant,u.org_id),"blocked",False): raise HTTPException(403,"Organizacija je začasno blokirana.")
@@ -299,8 +355,11 @@ def me(request:Request,u=Depends(authenticated_user)):
             ("GET","/api/workspace"),("GET","/api/clients"),
             ("GET","/api/invoices"),("POST","/api/invoices"),("POST","/api/invoices/archive"),("POST","/api/invoices/document-kind"),
         }
+        if u.role=="racunovodja" and shared(u):
+            allowed.update({("POST","/api/invoices/export-batch"),("GET","/api/invoices-csv"),("GET","/api/invoices-xlsx")})
         scan_route = (
-            (method=="PUT" and re.fullmatch(r"/api/invoices/[0-9]+",path))
+            (u.role=="racunovodja" and shared(u) and method=="GET" and re.fullmatch(r"/api/invoices/[0-9]+/export",path))
+            or (method=="PUT" and re.fullmatch(r"/api/invoices/[0-9]+",path))
             or (method=="GET" and re.fullmatch(r"/api/invoices/[0-9]+/(document|review-hints|client-suggestion|duplicates)",path))
             or (method=="POST" and re.fullmatch(r"/api/invoices/[0-9]+/(retry|assign)",path))
         )
@@ -355,7 +414,10 @@ def register(c: Cred, request: Request, s=Depends(db)):
         raise HTTPException(400, "Veljaven e-naslov in geslo z vsaj 10 znaki.")
     if s.query(User).filter_by(email=e).first():
         raise HTTPException(400, "E-naslov je že registriran.")
-    u = User(email=e, pw=hpw(c.password), role="admin" if e == os.getenv("ADMIN_EMAIL", "").strip().lower() else "zaposleni")
+    if e in (OFFICE_ACCOUNTANTS | {PRIMARY_ADMIN_EMAIL}) and e != os.getenv("ADMIN_EMAIL","").strip().lower():
+        raise HTTPException(403,"Za ta službeni račun naj dostop ustvari administrator.")
+    primary = s.query(User).filter_by(email=PRIMARY_ADMIN_EMAIL,org_id=1,role="admin",active=True).first()
+    u = User(email=e, pw=hpw(c.password), role="admin" if not primary and e == os.getenv("ADMIN_EMAIL", "").strip().lower() else "zaposleni")
     u.last_login = u.last_seen = datetime.utcnow()
     s.add(u); s.commit()
     return token(u)
@@ -379,7 +441,7 @@ def register_client(b: VerifiedClient, request: Request, s=Depends(db)):
     if not company or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise HTTPException(400, "Vpiši veljaven e-naslov in naziv podjetja.")
     conflict = "Registracija s tem e-naslovom ni mogoča."
-    if email == os.getenv("ADMIN_EMAIL", "").strip().lower():
+    if email in (PRIMARY_ADMIN_EMAIL,os.getenv("ADMIN_EMAIL", "").strip().lower()) or email in OFFICE_ACCOUNTANTS:
         raise HTTPException(409, conflict)
     verification.limit(s,"guess:"+email,6,900)
     verification.consume(s,email,"client",b.verification)
@@ -387,6 +449,8 @@ def register_client(b: VerifiedClient, request: Request, s=Depends(db)):
                 last_login=datetime.utcnow(), last_seen=datetime.utcnow())
     s.add(user)
     try:
+        s.flush()
+        provision_portal(s,user)
         s.commit()
     except IntegrityError:
         s.rollback()
@@ -476,7 +540,7 @@ def login(c: Cred, request: Request, s=Depends(db)):
     if not u:
         raise HTTPException(401,"Napačen e-naslov ali geslo.")
     lock_auth_user(s,u)
-    if not u.active or not u.pw or not vpw(c.password,u.pw):
+    if not u.active or u.portal_removed or not u.pw or not vpw(c.password,u.pw):
         raise HTTPException(401,"Napačen e-naslov ali geslo.")
     if getattr(s.get(payments.Merchant,u.org_id),"blocked",False): raise HTTPException(403,"Organizacija je začasno blokirana.")
     if u.totp_secret:
@@ -719,8 +783,12 @@ def allowed_ids(s, u):
     return [r.client_id for r in s.query(Assignment).filter_by(user_id=u.id)]
 
 
+def may_share(u):
+    return u.role=="pregledovalec" or (u.role=="racunovodja" and u.org_id==1 and u.email in OFFICE_ACCOUNTANTS)
+
+
 def shared(u):
-    return u.role not in ("stranka","racunovodja","zaposleni") and (u.role == "admin" or bool(u.shared_access))
+    return u.role == "admin" or (may_share(u) and bool(u.shared_access))
 
 
 def visible(s,u):
@@ -876,7 +944,7 @@ def portal_row(i, delivery):
 def portal_snapshot(response:Response,u=Depends(portal_me),s=Depends(db),month:str="",page:int=0):
     response.headers["Cache-Control"]="no-store"
     if not allowed_ids(s,u):
-        return {"company":u.requested_company,"connected":False,"pending":True,"documents":[]}
+        return {"company":u.requested_company,"connected":False,"setup_required":True,"documents":[]}
     c=portal_company(s,u)
     if not 0<=page<=100000 or (month and not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])",month)):
         raise HTTPException(400)
@@ -892,6 +960,25 @@ def portal_snapshot(response:Response,u=Depends(portal_me),s=Depends(db),month:s
         deliveries[iid] = "draft" if status == "ok" and kind != "nabiralnik" else status
     return {"company_id":c.id,"account_id":u.id,"months":months,"count":query.count(),"company":c.name,"connected":u.org_id==1 and mm_ready(c),
             "documents":[portal_row(i, deliveries.get(i.id)) for i in rows]}
+
+
+class PortalCompanyName(BaseModel):
+    company:str=Field(min_length=1,max_length=200)
+
+
+@app.post("/api/portal/company",status_code=201)
+def setup_portal_company(b:PortalCompanyName,u=Depends(portal_me),s=Depends(db)):
+    company=" ".join(b.company.split())
+    if not company: raise HTTPException(400,"Vnesite naziv podjetja.")
+    write_lock(s)
+    if engine.dialect.name=="sqlite": s.execute(text("UPDATE users SET id=id WHERE 0"))
+    s.refresh(u)
+    if not u.active or u.portal_removed: raise HTTPException(403)
+    if allowed_ids(s,u): raise HTTPException(409,"Mapa podjetja je že pripravljena.")
+    u.requested_company=company
+    c=provision_portal(s,u)
+    s.commit()
+    return {"company_id":c.id,"company":c.name}
 
 
 @app.post("/api/portal/upload")
@@ -1557,12 +1644,12 @@ def export_batch(b: BatchExport, u=Depends(me), s=Depends(db)):
 
 @app.get("/api/me")
 def profile(u=Depends(me)):
-    return {"id":u.id,"email":u.email,"role":u.role,"display_name":u.display_name,"shared_access":shared(u)}
+    return {"id":u.id,"email":u.email,"role":u.role,"display_name":u.display_name,"shared_access":shared(u),"org_id":u.org_id}
 
 
 class CompanyIn(BaseModel):
     name:str=Field(min_length=1,max_length=200)
-    tax:str=Field(min_length=1,max_length=40)
+    tax:str=Field(default="",max_length=40)
     registration:str=""
     address:str=""
     contact:str=""
@@ -1570,7 +1657,9 @@ class CompanyIn(BaseModel):
 
 
 def company_out(c):
-    return {k:getattr(c,k) for k in ("id","name","tax","registration","address","contact","minimax_org")}
+    result={k:getattr(c,k) for k in ("id","name","tax","registration","address","contact","minimax_org")}
+    if c.tax.startswith("PORTAL-"): result["tax"]=""
+    return result
 
 
 @app.get("/api/clients")
@@ -1582,11 +1671,15 @@ def clients(u=Depends(me),s=Depends(db)):
 
 def save_company(b,s,u,c=None,*,commit=True):
     require(u); values=b.model_dump(); values["tax"]=tax_number(b.tax)
+    provisional=bool(c and c.tax.startswith("PORTAL-"))
+    if provisional and not values["tax"]: values["tax"]=c.tax
+    if values["tax"].startswith("PORTAL-") and (not provisional or values["tax"]!=c.tax):
+        raise HTTPException(400,"Neveljavna davčna številka.")
     if b.minimax_org and s.query(ClientCompany).filter(ClientCompany.minimax_org==b.minimax_org,ClientCompany.id!=(c.id if c else -1)).first(): raise HTTPException(409,"Minimax organizacija je že dodeljena drugi stranki.")
     if not values["tax"] or (b.minimax_org and not re.fullmatch(r"[0-9]+",b.minimax_org)): raise HTTPException(400,"Neveljavna davčna številka ali ID Minimax.")
     if s.query(ClientCompany).filter(ClientCompany.tax==values["tax"],ClientCompany.id!=(c.id if c else -1)).first(): raise HTTPException(409,"Davčna številka že obstaja.")
     if c:
-        if (c.tax!=values["tax"] or (c.minimax_org and c.minimax_org!=values["minimax_org"])) and s.query(Invoice).filter_by(client_id=c.id).first(): raise HTTPException(409,"Stranka že ima račune. Sprememba davčne ali Minimax ID zahteva nadzorovano migracijo.")
+        if ((not provisional and c.tax!=values["tax"]) or (c.minimax_org and c.minimax_org!=values["minimax_org"])) and s.query(Invoice).filter_by(client_id=c.id).first(): raise HTTPException(409,"Stranka že ima račune. Sprememba davčne ali Minimax ID zahteva nadzorovano migracijo.")
         for k,v in values.items(): setattr(c,k,v)
     else: c=ClientCompany(**values); s.add(c)
     s.flush(); audit(s,u,"stranka_shranjena",details={"client_id":c.id})
@@ -1617,12 +1710,26 @@ class EmployeeIn(BaseModel):
 @app.get("/api/employees")
 def employees(u=Depends(me),s=Depends(db)):
     require(u)
-    return [{"id":x.id,"email":x.email,"display_name":x.display_name,"requested_company":x.requested_company,"role":x.role,"active":x.active,"shared_access":shared(x),"last_login":x.last_login.isoformat()+"Z" if x.last_login else None,"last_seen":x.last_seen.isoformat()+"Z" if x.last_seen else None,"recently_active":bool(x.active and x.last_seen and datetime.utcnow()-x.last_seen < timedelta(minutes=2)),"clients":allowed_ids(s,x)} for x in s.query(User).order_by(User.email)]
+    return [{"id":x.id,"email":x.email,"display_name":x.display_name,"requested_company":x.requested_company,"role":x.role,"active":x.active,"shared_access":shared(x),"may_share":may_share(x),"last_login":x.last_login.isoformat()+"Z" if x.last_login else None,"last_seen":x.last_seen.isoformat()+"Z" if x.last_seen else None,"recently_active":bool(x.active and x.last_seen and datetime.utcnow()-x.last_seen < timedelta(minutes=2)),"clients":allowed_ids(s,x)} for x in s.query(User).filter(User.portal_removed==False).order_by(User.email)]
 
 
 def save_employee(b,s,u,target=None,*,commit=True):
     require(u)
     e=b.email.strip().lower()
+    primary=s.query(User).filter_by(email=PRIMARY_ADMIN_EMAIL,org_id=1,role="admin",active=True).first() if u.org_id==1 else None
+    if u.org_id==1 and e in OFFICE_ACCOUNTANTS and b.role!="stranka":
+        b.role="racunovodja"
+        if not target: b.shared_access=True
+    if primary and b.role=="admin" and (not target or target.id!=primary.id):
+        raise HTTPException(403,"V tej pisarni je administrator samo Domen.")
+    if target and target.portal_removed: raise HTTPException(404,"Račun je odstranjen.")
+    if u.org_id==1 and e==PRIMARY_ADMIN_EMAIL and (not target or target.email!=PRIMARY_ADMIN_EMAIL):
+        # Only an administrator can create this reserved staff identity; never a portal account.
+        if b.role=="stranka": raise HTTPException(403,"Administratorski naslov ni namenjen portalu.")
+        # Keep the existing administrator active until the new primary account can sign in.
+        b.role="racunovodja"
+    if u.org_id==1 and e in OFFICE_ACCOUNTANTS and b.role=="stranka":
+        raise HTTPException(403,"Službeni naslov ni namenjen portalu.")
     if b.role not in ("admin","racunovodja","pregledovalec","zaposleni","stranka") or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",e): raise HTTPException(400,"Neveljaven e-naslov ali vloga.")
     if (not target or b.password) and len(b.password)<10: raise HTTPException(400,"Geslo mora imeti vsaj 10 znakov.")
     if target and str(target.id)==os.getenv("PLATFORM_OWNER_ID"): raise HTTPException(409,"Račun lastnika je zaščiten.")
@@ -1638,8 +1745,8 @@ def save_employee(b,s,u,target=None,*,commit=True):
     for cid in set(b.clients): can_client(s,u,cid)
     if not target: target=User(email=e,pw=hpw(b.password)); s.add(target); s.flush()
     target.email=e; target.role=b.role; target.active=b.active; target.session_version=(target.session_version or 0)+1
-    if target.role in ("stranka","racunovodja","zaposleni"): target.shared_access=False
-    if b.shared_access is not None and target.role=="pregledovalec":
+    if target.role!="admin" and not may_share(target): target.shared_access=False
+    if b.shared_access is not None and may_share(target):
         if bool(target.shared_access) != b.shared_access: audit(s,u,"skupni_dostop_spremenjen",details={"user_id":target.id,"omogocen":b.shared_access})
         target.shared_access=b.shared_access
     if b.password:
@@ -1705,11 +1812,26 @@ def update_shared_access(b:SharedAccessIn,u=Depends(me),s=Depends(db)):
     targets=s.query(User).filter(User.id.in_(set(b.user_ids))).all()
     if len(targets)!=len(set(b.user_ids)): raise HTTPException(404,"Uporabnik ne obstaja.")
     for target in targets:
-        if target.role!="pregledovalec": continue
+        if not may_share(target): continue
         if b.enabled and not target.active: raise HTTPException(400,"Deaktiviranemu uporabniku ne moreš omogočiti skupnega dostopa.")
         if bool(target.shared_access)!=b.enabled:
             target.shared_access=b.enabled
             audit(s,u,"skupni_dostop_spremenjen",details={"user_id":target.id,"omogocen":b.enabled})
+    s.commit()
+    return {"ok":True}
+
+
+@app.delete("/api/portal/accounts/{uid}")
+def remove_portal_account(uid:int,u=Depends(me),s=Depends(db)):
+    require(u)
+    write_lock(s)
+    if engine.dialect.name=="sqlite": s.execute(text("UPDATE users SET id=id WHERE 0"))
+    target=s.query(User).filter_by(id=uid,role="stranka").with_for_update().first()
+    if not target or target.org_id!=u.org_id: raise HTTPException(404,"Stranka ne obstaja.")
+    target.active=False
+    target.portal_removed=True
+    target.session_version=(target.session_version or 0)+1
+    audit(s,u,"portal_odstranjen",details={"user_id":uid})
     s.commit()
     return {"ok":True}
 
@@ -1896,6 +2018,35 @@ def plans(s=Depends(db)):
             "contact":os.getenv("CONTACT_EMAIL",""),"test":os.getenv("TEST_BILLING")=="1" and payments.mode()=="off"}
 
 
+class InquiryIn(BaseModel):
+    plan:str=Field(max_length=40)
+    company:str=Field(min_length=1,max_length=200)
+    email:str=Field(max_length=254)
+    message:str=Field(default="",max_length=2000)
+
+
+@app.post("/api/plan-inquiries",status_code=201)
+def submit_inquiry(b:InquiryIn,request:Request,s=Depends(db)):
+    email=verification.address(b.email)
+    company=" ".join(b.company.split())
+    if not company or b.plan=="TRIAL" or not s.get(billing.Plan,b.plan):
+        raise HTTPException(400,"Izberite paket in vnesite naziv podjetja.")
+    ip=request.client.host if request.client else "unknown"
+    verification.limit(s,"inquiry-ip:"+ip,20,3600)
+    verification.limit(s,"inquiry-email:"+email,5,3600)
+    tenancy.set_scope(s,1)
+    s.add(PlanInquiry(org_id=1,plan=b.plan,company=company,email=email,message=b.message.strip()))
+    s.commit()
+    return {"ok":True}
+
+
+@app.get("/api/plan-inquiries")
+def list_inquiries(u=Depends(me),s=Depends(db)):
+    require(u)
+    return [{"id":x.id,"plan":x.plan,"company":x.company,"email":x.email,"message":x.message,
+             "created":x.created.isoformat()+"Z"} for x in s.query(PlanInquiry).order_by(PlanInquiry.id.desc()).limit(200)]
+
+
 @app.get("/api/subscription")
 def subscription(u=Depends(authenticated_user),s=Depends(db)):
     if u.role=="stranka": raise HTTPException(403)
@@ -2019,7 +2170,7 @@ def thread_access(s,u,uid):
     if u.role=="stranka" and u.id!=uid: raise HTTPException(404)
     if u.role not in ("stranka","admin","racunovodja"): raise HTTPException(403)
     account=s.get(User,uid)
-    if not account or not account.active or account.role!="stranka": raise HTTPException(404)
+    if not account or not account.active or account.portal_removed or account.role!="stranka": raise HTTPException(404)
     company=portal_company(s,account)
     can_client(s,u,company.id)
     return company.id
@@ -2056,7 +2207,7 @@ class WorkRequest(BaseModel):
 def work_access(s,u):
     q=s.query(Work)
     if u.role=="admin": return q
-    q=q.filter(Work.company.in_(allowed_ids(s,u)))
+    if not shared(u): q=q.filter(Work.company.in_(allowed_ids(s,u)))
     if u.role=="stranka":
         return q.filter(Work.recipient==u.id,Work.kind!="task",
             or_(Work.invoice==None,Work.invoice.in_(s.query(Invoice.id).filter_by(user_id=u.id))))
@@ -2322,6 +2473,7 @@ def account_state(uid:int,b:AccountState,s=Depends(db)):
     user=s.query(User).filter_by(id=uid).with_for_update().first()
     if not user: raise HTTPException(404)
     if str(uid)==os.getenv("PLATFORM_OWNER_ID"): raise HTTPException(409,"Račun lastnika je zaščiten.")
+    if user.portal_removed and b.active: raise HTTPException(409,"Račun portala je odstranjen.")
     if user.active!=b.active:
         user.active=b.active
         user.session_version+=1

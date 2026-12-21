@@ -20,32 +20,107 @@ const legal=[
  ["Obdelava z AI","Za prepoznavo se dokument posreduje ponudniku Anthropic. Rezultat lahko vsebuje napake. Odločitev o potrditvi sprejme uporabnik."],
  ["Pogodba o obdelavi osebnih podatkov","Organizacija kot upravljavec naroča obdelovalcu hrambo in prepoznavo dokumentov za čas pogodbe. Podatki vključujejo identifikacijske, kontaktne in finančne podatke strank ter zaposlenih. Obdelovalec sledi dokumentiranim navodilom, zagotovi zaupnost, pomaga pri pravicah posameznikov, omogoča revizijo in brez nepotrebnega odlašanja sporoči incidente. Po koncu vrne ali izbriše podatke po navodilu, razen ob zakonski obveznosti hrambe. Pred podpisom priložite seznam podobdelovalcev, ukrepe varovanja in pogoje prenosov."]
 ]
+export function Support(){
+  return <p className="text-sm">Tehnična podpora: <strong>Domen</strong> · <a className="underline underline-offset-2" href="tel:+38640868455">040 868 455</a></p>
+}
+
+const descriptions:Record<string,string> = {
+  START:"Za manjša podjetja, ki želijo poenostaviti obdelavo računov.",
+  BUSINESS:"Za podjetja in računovodske servise z rednim mesečnim obsegom dokumentov.",
+  PRO:"Za računovodske ekipe z večjim številom računov in strank.",
+  ENTERPRISE:"Za večje računovodske servise z individualno dogovorjenim obsegom."
+}
+export function PlanCatalog(){
+  const c=useCatalog()
+  const [selected,select]=useState<Plan>(),[form,open]=useState(false),[sent,setSent]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("")
+  function choose(p:Plan){
+    select(p);open(false);setSent(false);setError("")
+    requestAnimationFrame(()=>document.getElementById("paket-podrobnosti")?.scrollIntoView({behavior:"smooth",block:"nearest"}))
+  }
+  return <section id="cenik" className="scroll-mt-5 space-y-4">
+    <h2 className="text-3xl font-bold">Mesečni paketi</h2>
+    {!c&&<p role="status">Nalaganje cenika … Če se ne prikaže, se obrnite na tehnično podporo.</p>}
+    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {c?.plans.filter(p=>p.code!=="TRIAL").map(p=><button type="button" aria-expanded={selected?.code===p.code} key={p.code} onClick={()=>choose(p)} className={"p-6 rounded-2xl border text-left space-y-3 transition hover:shadow-md hover:border-teal-500 bg-white text-[#102c49] "+(selected?.code===p.code?"ring-2 ring-teal-600 border-teal-600":"")}>
+        <strong className="text-teal-700">{p.code}</strong><p className="text-2xl font-bold">{p.cents==null?"Po dogovoru":eur(p.cents)}</p>
+        <p>{p.quota==null?"Obseg po dogovoru":p.quota.toLocaleString("sl-SI")+" dokumentov/mesec"}</p><span className="inline-block text-sm text-teal-700 font-semibold">Podrobnosti paketa →</span>
+      </button>)}
+    </div>
+    {selected&&<article id="paket-podrobnosti" className="scroll-mt-5 rounded-2xl bg-white text-[#102c49] border p-6 space-y-4">
+      <div className="flex items-start justify-between gap-4"><div><h3 className="text-2xl font-bold">{selected.code}</h3><p className="text-slate-600 mt-1">{descriptions[selected.code]||"Mesečni paket Račun AI."}</p></div><button type="button" className="underline text-sm" onClick={()=>select(undefined)}>Zapri</button></div>
+      <p className="font-semibold">{selected.cents==null?"Cena po dogovoru":eur(selected.cents)+" / mesec"} · {selected.quota==null?"Količina po dogovoru":selected.quota.toLocaleString("sl-SI")+" dokumentov na mesec"}</p>
+      <ul className="space-y-2 text-sm"><li>✓ AI prepoznava PDF-jev in fotografij računov</li><li>✓ Pregled prebranih podatkov ob originalu</li><li>✓ Mape podjetij in portal za stranke</li><li>✓ Izvoz PDF in eSLOG XML</li></ul>
+      <p className="text-sm text-slate-600">Pošljite povpraševanje. Dogovor o paketu ne sproži plačila ali samodejne naročnine.</p>
+      {!form&&!sent&&<button type="button" className={button} onClick={()=>open(true)}>Pošlji povpraševanje</button>}
+      {sent?<p className="rounded-lg bg-teal-50 text-teal-800 p-4" role="status">Povpraševanje je shranjeno. Kontaktirali vas bomo na vpisani e-naslov.</p>:form&&<form key={selected.code} className="space-y-3 max-w-lg" onSubmit={async e=>{
+        e.preventDefault();setBusy(true);setError("")
+        const body={...Object.fromEntries(new FormData(e.currentTarget)),plan:selected.code}
+        try{
+          const r=await fetch("/api/plan-inquiries",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+          const j=await r.json();if(!r.ok)throw Error(typeof j.detail==="string"?j.detail:"Povpraševanja ni bilo mogoče shraniti.")
+          setSent(true);open(false)
+        }catch(e){setError(e instanceof Error?e.message:"Napaka povezave.")}finally{setBusy(false)}
+      }}>
+        <label className="block text-sm">Naziv podjetja<input name="company" required maxLength={200} className={field}/></label>
+        <label className="block text-sm">E-naslov<input name="email" type="email" required maxLength={254} className={field}/></label>
+        <label className="block text-sm">Sporočilo (neobvezno)<textarea name="message" rows={3} maxLength={2000} className={field}/></label>
+        <button className={button} disabled={busy}>{busy?"Pošiljam …":"Pošlji povpraševanje"}</button>
+        {error&&<p role="alert" className="text-red-700">{error}</p>}
+      </form>}
+    </article>}
+  </section>
+}
+
+type Inquiry={id:number,plan:string,company:string,email:string,message:string,created:string}
+export function PlanInquiries({token}:{token:string}){
+  const [rows,setRows]=useState<Inquiry[]>([]),[error,setError]=useState("")
+  useEffect(()=>{
+    let active=true
+    const load=()=>fetch("/api/plan-inquiries",{headers:{Authorization:"Bearer "+token},cache:"no-store"}).then(async r=>{
+      if(!r.ok)throw Error("Povpraševanj ni bilo mogoče naložiti.")
+      const j=await r.json();if(active){setRows(j);setError("")}
+    }).catch(()=>{if(active)setError("Povpraševanj ni bilo mogoče naložiti.")})
+    void load();const timer=setInterval(load,30000)
+    return ()=>{active=false;clearInterval(timer)}
+  },[token])
+  return <details className="bg-white text-[#102c49] rounded-2xl border p-5 space-y-3">
+    <summary className="font-semibold cursor-pointer">Povpraševanja za pakete ({rows.length})</summary>
+    {error?<p role="alert">{error}</p>:!rows.length?<p className="text-sm">Ni povpraševanj.</p>:rows.map(r=><article key={r.id} className="border-t pt-3 space-y-1">
+      <div className="flex flex-wrap justify-between"><strong>{r.company} · {r.plan}</strong><span className="text-sm">{new Date(r.created).toLocaleString("sl-SI")}</span></div>
+      <a className="underline" href={"mailto:"+r.email}>{r.email}</a><p className="whitespace-pre-wrap break-words text-sm">{r.message}</p>
+    </article>)}
+  </details>
+}
+
 export function Landing(){
   const c=useCatalog(), trial=c?.plans.find(p=>p.code==="TRIAL")
   const [err,set]=useState("")
+  const [demo,setDemo]=useState("read")
   return <div className="bg-[#f4f7f8] text-[#102c49] min-h-screen">
     <main className="max-w-6xl mx-auto px-6">
-    <header className="flex items-center justify-between py-6"><Wordmark/>
-    <nav className="hidden sm:flex gap-7"><a href="#cenik">Cenik</a><a href="#faq">Vprašanja</a><a href="#kontakt">Kontakt</a></nav><a className={button} href="?login">Prijava →</a></header>
-    <section className="grid lg:grid-cols-2 gap-10 items-center py-14 lg:py-24">
+    <header className="flex flex-wrap gap-4 items-center justify-between py-6"><a href="/"><Wordmark/></a>
+    <nav className="flex flex-wrap gap-4 sm:gap-7 text-sm font-medium"><a className="hover:underline" href="#kako-deluje">Kako deluje</a><a className="hover:underline" href="#cenik">Paketi</a><a className="hover:underline" href="#faq">Vprašanja</a><a className="hover:underline" href="#kontakt">Kontakt</a></nav><a className={button} href="?login">Prijava →</a></header>
+    <section id="kako-deluje" className="grid lg:grid-cols-2 gap-10 items-center py-14 lg:py-24">
       <div><p className="text-teal-700 text-sm font-bold tracking-widest">ZA RAČUNOVODSKE SERVISE IN PODJETJA</p>
       <h1 className="mt-5 text-5xl sm:text-6xl font-bold tracking-tight">Od računa do pregleda v nekaj klikih.</h1>
       <p className="my-7 text-lg text-slate-600">Stranka odda PDF ali fotografijo. AI prebere podatke, vi preverite zneske ob izvirniku in pripravite izvoz eSLOG.</p>
       <a href="#preizkus" className={button}>Brezplačen preizkus →</a> <a className="inline-block p-3" href="?portal">Portal za stranke</a></div>
       <div className="bg-[#102c49] rounded-3xl p-6 sm:p-10 shadow-xl">
-        <div className="flex justify-between text-white text-sm mb-6"><strong>Primer branja z AI</strong><span className="text-lime-300">● Za pregled</span></div>
-        <div className="bg-white p-6 rounded-xl space-y-4">
+        <div className="flex flex-wrap justify-between text-white text-sm mb-5 gap-2"><strong>Kako deluje Račun AI?</strong><span className="text-lime-300">Interaktivni primer</span></div>
+        <div className="flex flex-wrap gap-2 mb-4">{[["upload","Oddaja"],["read","AI branje"],["export","Izvoz"]].map(([key,label])=><button type="button" key={key} aria-pressed={demo===key} onClick={()=>setDemo(key)} className={"rounded-lg px-3 py-2 text-sm font-semibold "+(demo===key?"bg-lime-200 text-[#102c49]":"bg-white/10 text-white hover:bg-white/20")}>{label}</button>)}</div>
+        <div className="bg-white p-6 rounded-xl space-y-4 min-h-[225px]">
+        {demo==="upload"?<><div className="rounded-xl border-2 border-dashed border-teal-300 p-7 text-center"><p className="text-2xl">📁</p><strong>Primer d.o.o.</strong><p className="text-sm text-slate-500 mt-1">Račun-041.pdf</p></div><p>Stranka naloži dokument neposredno v svojo mapo podjetja.</p><button className="font-semibold text-teal-700 underline" onClick={()=>setDemo("read")}>Poglej rezultat AI →</button></>:demo==="export"?<><h3 className="font-bold text-lg">Pripravljen izvoz</h3><p>Račun-041.pdf</p><p>Račun-041.xml · eSLOG</p><p className="text-sm">Računovodja preveri izvirnik in pripravi dokumente za izvoz.</p><button className="font-semibold text-teal-700 underline" onClick={()=>setDemo("upload")}>Ponovi primer →</button></>:<>
         <div className="border-b pb-5"><div className="text-xs tracking-widest text-slate-500">PREJETI RAČUN</div><strong className="text-2xl">RA-2026-041</strong></div>
         {["Osnova|100,00 €","DDV · 22 %|22,00 €","Za plačilo|122,00 €"].map(r=><div key={r} className="flex justify-between"><span>{r.split("|")[0]}</span><b className="bg-lime-100 rounded px-2">{r.split("|")[1]}</b></div>)}
-        </div><p className="mt-5 text-lime-300">✓ Osnova in DDV se ujemata s skupnim zneskom.</p>
+        <button type="button" onClick={()=>setDemo("export")} className="text-teal-700 font-semibold underline">Poglej izvoz →</button></>}
+        </div><p className="mt-5 text-lime-300">{demo==="read"?"✓ Osnova in DDV se ujemata s skupnim zneskom.":"Predstavitev z izmišljenim računom."}</p>
       </div>
     </section>
-    <h2 id="cenik" className="text-3xl font-bold">Mesečni paketi</h2>
-    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4 my-6">{c?.plans.filter(p=>p!==trial).map(p=><article key={p.code} className="p-6 bg-white rounded-2xl border"><strong className="text-teal-700">{p.code}</strong><p className="text-2xl font-bold my-4">{p.cents==null?"Po dogovoru":eur(p.cents)}</p>{p.quota??"Po dogovoru"} {p.quota!=null&&"dokumentov"}</article>)}</div>
+    <PlanCatalog/>
     <section className="grid md:grid-cols-2 gap-8 py-12">
       <div id="faq"><h2 className="text-2xl font-bold mb-4">Pogosta vprašanja</h2>
         {Object.entries({"Kaj se zgodi ob porabi kvote?":"Nova branja se ustavijo. Shranjeni dokumenti ostanejo dostopni.","Ali lahko sodeluje več zaposlenih?":"Administrator doda uporabnike in jim dodeli stranke.","Kako prenesem več računov?":"Izberite dokumente in prenesite skupni ZIP z razpoložljivimi PDF in XML datotekami."}).map(([q,a])=><details key={q} className="border-b py-4"><summary className="font-semibold cursor-pointer">{q}</summary><p className="mt-2">{a}</p></details>)}
-        <p id="kontakt" className="mt-6">Kontakt · {c?.contact?<a className="underline" href={"mailto:"+c.contact}>{c.contact}</a>:"Računovodski servis Domen"}</p></div>
+        <div id="kontakt" className="mt-6 space-y-2"><h3 className="font-bold">Kontakt</h3><Support/>{c?.contact&&<a className="underline" href={"mailto:"+c.contact}>{c.contact}</a>}</div></div>
       <form id="preizkus" className="bg-white border rounded-2xl p-6 space-y-3" onSubmit={async e=>{
         e.preventDefault()
         try{
@@ -67,7 +142,7 @@ export function Landing(){
 }
 
 type Sub={managed:boolean,payments?:{live:boolean,date:string,cents:number,plan:string}[],plan:string,status:string,used:number,quota:number,remaining:number,until:string,warning:number,history:{action:string,cents:number,created:string}[]}
-export function Credits({token,admin}:{token:string,admin:boolean}){
+export function SubscriptionSettings({token,admin}:{token:string,admin:boolean}){
   const c=useCatalog()
   const [s,set]=useState<Sub>(),[error,fail]=useState("")
   const headers={Authorization:"Bearer "+token,"Content-Type":"application/json"}
@@ -80,7 +155,7 @@ export function Credits({token,admin}:{token:string,admin:boolean}){
   useEffect(()=>{void refresh();const id=setInterval(refresh,60000);return ()=>clearInterval(id)},[token])
   if(!s)return null
   return <details onToggle={e=>{if(e.currentTarget.open)void refresh()}} className="bg-white rounded-2xl border p-5 text-[#102c49]">
-    <summary className="cursor-pointer font-semibold">AI krediti · {s.used} / {s.quota} · Preostane {s.remaining} {s.warning>0&&<span className="text-orange-700"> · Poraba ≥ {s.warning} %</span>}</summary>
+    <summary className="cursor-pointer font-semibold">Naročnina in nastavitve</summary>
     <p className="my-3">{s.plan} · {s.status} · Konec obdobja {new Date(s.until+"Z").toLocaleDateString("sl-SI")}</p>
     {admin&&c?.test&&<div className="flex flex-wrap gap-2 items-center"><b>TEST · brez plačila</b>{["START","BUSINESS","PRO","cancel"].map(action=><button key={action} className={button} onClick={async()=>{
       if(!confirm("Potrdite testno spremembo paketa?"))return

@@ -1,7 +1,7 @@
 import {useState} from "react"
 import {inp,btnP,btnS,card} from "./uiStyles"
 
-export function Code({purpose}:{purpose:"reset"|"trial"}){
+export function Code({purpose}:{purpose:"reset"|"trial"|"client"}){
   const [message,set]=useState(""),[busy,wait]=useState(false)
   return <>
     <button className={btnS} type="button" disabled={busy} onClick={async e=>{

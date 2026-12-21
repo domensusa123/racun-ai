@@ -21,8 +21,8 @@ export function PortalHeader({nav,identity,security,logout,busy}:{
   </header>
 }
 
-export function Summary({label,title,action,stats}:{
-  label:string;title:string;action?:ReactNode;stats:[string, number][]
+export function Summary({label,title,action,stats,onStatClick}:{
+  label:string;title:string;action?:ReactNode;stats:[string, number][];onStatClick?:(label:string)=>void
 }){
   return <section className="portal-summary">
     <div className="flex flex-wrap items-center justify-between gap-4">
@@ -33,7 +33,7 @@ export function Summary({label,title,action,stats}:{
       {action}
     </div>
     <dl>{stats.map(([name,value])=><div key={name}>
-      <dt>{name}</dt><dd>{value.toLocaleString("sl-SI")}</dd>
+      {onStatClick?<><dt className="sr-only">{name}</dt><dd><button type="button" className="w-full text-left rounded-md hover:bg-white/10 focus-visible:outline focus-visible:outline-white" onClick={()=>onStatClick(name)}><span className="block text-sm">{name}</span><strong className="block text-2xl">{value.toLocaleString("sl-SI")} <span className="text-xs">→</span></strong></button></dd></>:<><dt>{name}</dt><dd>{value.toLocaleString("sl-SI")}</dd></>}
     </div>)}</dl>
   </section>
 }

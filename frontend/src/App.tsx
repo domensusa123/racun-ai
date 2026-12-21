@@ -1,5 +1,5 @@
 import {Work} from "./Work"
-import {Credits,Landing,Inbox} from "./SaaS"
+import {Landing,Inbox,PlanCatalog,PlanInquiries,SubscriptionSettings,Support} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { inp, btnP, btnS, card } from "./uiStyles";
 import { useCallback, useEffect, useState, useRef } from "react";
@@ -67,7 +67,7 @@ const Chip = ({ s }: { s: string }) => {
 };
 const Logo = Wordmark
 const Footer = () => (
-  <footer className="py-6 text-center text-xs text-slate-500 dark:text-slate-500">Program je v lasti družbe Računovodski servis Domen © 2026</footer>
+  <footer className="py-6 text-center space-y-2 text-xs text-slate-500 dark:text-slate-400"><Support/>Program je v lasti družbe Računovodski servis Domen © 2026</footer>
 );
 const Banner = ({ msg, onClose }: { msg: string; onClose: () => void }) => {
   const ok = msg.startsWith("✔");
@@ -157,7 +157,7 @@ function StatementEditor({value,disabled,onChange}:{value:any;disabled:boolean;o
 
 export default function App() {
   const [tok, setTok] = useState(localStorage.getItem("tok"));
-  const [tab, setTab] = useState<"racuni" | "minimax" | "dashboard" | "clients" | "employees" | "audit">("dashboard");
+  const [tab, setTab] = useState<"racuni" | "minimax" | "dashboard" | "clients" | "employees" | "packages">("dashboard");
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [downloading, setDownloading] = useState(false);
   const [exportResult, setExportResult] = useState<{id: number | null; href?: string; filename?: string; message?: string; error?: boolean} | null>(null);
@@ -182,7 +182,6 @@ export default function App() {
   const [duplicates, setDuplicates] = useState<{id:number;filename:string;status:string}[]>([]);
   const [employees, setEmployees] = useState<any[]>([]);
   const [team, setTeam] = useState<{id:number;name:string}[]>([]);
-  const [auditActor,setAuditActor]=useState("");
   const [syncTime,setSyncTime]=useState("");
   const [syncError,setSyncError]=useState(false);
   const [dbType,setDbType]=useState("");
@@ -190,7 +189,6 @@ export default function App() {
   const syncGeneration=useRef(0);
   const [userSearch, setUserSearch] = useState("");
   const [userStatus, setUserStatus] = useState("");
-  const [events, setEvents] = useState<any[]>([]);
   const [overview, setOverview] = useState<any>(null);
   const [clientId, setClientId] = useState("");
   const [search, setSearch] = useState("");
@@ -208,9 +206,9 @@ export default function App() {
   const [employeeForm, setEmployeeForm] = useState<any>({email:"",display_name:"",password:"",role:"zaposleni",active:true,clients:[]});
   const [nameEdit, setNameEdit] = useState<{id:number;value:string}|null>(null);
   const admin = profile?.role === "admin";
-  const scanner = profile?.role === "racunovodja" || profile?.role === "zaposleni";
+  const scanner = profile?.role === "zaposleni" || (profile?.role === "racunovodja" && !profile.shared_access);
   const canApprove = admin;
-  const canEdit = admin || scanner;
+  const canEdit = admin || profile?.role==="racunovodja" || profile?.role==="zaposleni";
   const [security,setSecurity]=useState(false);
   const [otpNeeded,setOtpNeeded]=useState(false);
   const [otp,setOtp]=useState("");
@@ -219,7 +217,7 @@ export default function App() {
   useEffect(()=>{if(scanner)setTab("racuni");},[scanner]);
 
 
-  const logout = () => { setExportResult(null); setSecurity(false);setPw("");setOtp("");setOtpNeeded(false);setChallenge("");setNewPassword(""); batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setChecked(new Set()); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setAuditActor(""); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setEvents([]); setOverview(null); setDash(null); setClientId(""); setKindFilter(""); setSuggestion(null); setTab("dashboard"); };
+  const logout = () => { setExportResult(null); setSecurity(false);setPw("");setOtp("");setOtpNeeded(false);setChallenge("");setNewPassword(""); batchGeneration.current++; processing.current = false; setBatch([]); localStorage.removeItem("tok"); setTok(null); setChecked(new Set()); setList([]); setSel(null); setPrev(null); setProfile(null); setOwnName(""); setClients([]); setEmployees([]); setTeam([]); setSyncTime(""); setSyncError(false); setDbType(""); setDirty(false); setEmployeeFilter(""); syncGeneration.current++; setUserSearch(""); setUserStatus(""); setNameEdit(null); setOverview(null); setDash(null); setClientId(""); setKindFilter(""); setSuggestion(null); setTab("dashboard"); };
   const api = async (path: string, opt: RequestInit = {}) => {
     const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), ...(tok ? { Authorization: "Bearer " + tok } : {}) } });
     if (r.status === 428) setSecurity(true);
@@ -251,13 +249,12 @@ export default function App() {
       if(cancelled || running || document.visibilityState!=="visible")return;
       running=true; const generation=++syncGeneration.current;
       try {
-        const path=`/workspace?since=${version}&view=${tab}${tab==="audit"&&auditActor?`&actor_id=${encodeURIComponent(auditActor)}`:""}`;
+        const path=`/workspace?since=${version}&view=${tab}`;
         const w=await (await api(path,{cache:"no-store"})).json();
         if(cancelled || generation!==syncGeneration.current)return;
         version=w.version||""
         if(w.unchanged){setSyncTime(new Date().toLocaleTimeString("sl-SI"));setSyncError(false);return}
         setProfile(w.profile);setClients(w.clients);setList(w.invoices);setSel(old=>old&&!w.invoices.some((i:Inv)=>i.id===old.id)?null:old);setOverview(w.overview);setTeam(w.team||[]);setDbType(w.database_type||"");
-        if(w.events)setEvents(w.events);
         if(w.minimax)setDash((old:any)=>({st:old?.st||{povezano:false,sporocilo:"Preverjanje povezave…"},...w.minimax}));
         setSyncTime(new Date().toLocaleTimeString("sl-SI"));setSyncError(false);
       }catch{if(!cancelled)setSyncError(true);}finally{running=false;}
@@ -265,7 +262,7 @@ export default function App() {
     refresh();const timer=window.setInterval(refresh,10000);
     document.addEventListener("visibilitychange",refresh);window.addEventListener("focus",refresh);
     return()=>{cancelled=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);window.removeEventListener("focus",refresh);};
-  },[tok,tab,auditActor,busy]);
+  },[tok,tab,busy]);
   useEffect(()=>{
     if(!sel || busy)return;
     const current=list.find(i=>i.id===sel.id);
@@ -329,7 +326,17 @@ export default function App() {
     try{await jpost("/employees/shared-access",{user_ids:ids,enabled},"PUT");setEmployees(await getJson("/employees"));setMsg("✔ Skupni dostop posodobljen.");}catch(e:any){setMsg(e.message);}
   };
   const showUserInvoices=(id:number)=>{if(dirty&&!window.confirm("Zavrzi neshranjene spremembe?"))return;setEmployeeFilter(String(id));setClientId("");setMonth("");setSearch("");setStatusFilter("");setSel(null);setPrev(null);setDirty(false);setTab("racuni");};
-  const showUserActivity=(id:number)=>{setAuditActor(String(id));setEvents([]);setTab("audit");};
+  const openCompanyFolder=(id:number)=>{if(dirty&&!window.confirm("Zavrzi neshranjene spremembe?"))return;setClientId(String(id));setEmployeeFilter("");setMonth("");setSearch("");setStatusFilter("");setKindFilter("");setChecked(new Set());setSel(null);setPrev(null);setDirty(false);setPage(0);setTab("racuni");};
+  const removePortalAccount=async(account:any)=>{
+    if(!window.confirm(`Odstranim dostop stranke ${account.requested_company||account.email}? Prijava in nalaganje ne bosta več mogoča. Vsi obstoječi dokumenti ostanejo shranjeni.`))return;
+    try{await api(`/portal/accounts/${account.id}`,{method:"DELETE"});setEmployees(await getJson("/employees"));await refreshWorkspace();setMsg("✔ Dostop stranke je odstranjen. Dokumenti so ohranjeni.");}
+    catch(e:any){setMsg(e.message);}
+  };
+  const openDashboardStat=(label:string)=>{
+    if(label==="Poslovne stranke"){setTab("clients");return;}
+    setClientId("");setEmployeeFilter("");setMonth("");setSearch("");setKindFilter("");setChecked(new Set());
+    setStatusFilter(label==="V pregledu"?"Čaka na pregled":label==="Pripravljeni za prenos"?"Pripravljen za prenos":label==="Osnutki v Minimaxu"?"Osnutek v Minimaxu":"");setTab("racuni");
+  };
   const saveEmployeeName = async () => { if (!nameEdit) return; try { await jpost(`/employees/${nameEdit.id}/name`,{display_name:nameEdit.value},"PUT");setNameEdit(null);setEmployees(await getJson("/employees"));await refreshWorkspace();await load();setMsg("✔ Ime zaposlenega shranjeno."); } catch(e:any){setMsg(e.message);} };
   const downloadCsv = async () => { try { const b=await (await api("/invoices-xlsx")).blob();const url=URL.createObjectURL(b); const a=document.createElement("a");a.href=url;a.download="racuni.xlsx";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000); } catch(e:any){setMsg(e.message);} };
   const invoiceAction = async (action:string) => {if(!sel)return;setBusy(true);try {setSel(await (await api(`/invoices/${sel.id}/${action}?revision=${sel.revision}`,{method:"POST"})).json());setPrev(null);setDirty(false);await load();}catch(e:any){setMsg(e.message);}finally{setBusy(false);}};
@@ -513,7 +520,7 @@ export default function App() {
         </aside>
         <main className="flex items-center justify-center p-6">
           <form className="w-full max-w-md space-y-5 bg-white dark:bg-slate-900 sm:p-8 p-5 rounded-3xl border" onSubmit={event=>{event.preventDefault();void auth("login");}}>
-            <a href="/" className="inline-block"><Logo /></a>
+            <div className="flex items-center justify-between gap-3"><a href="/" className="inline-block"><Logo /></a><a href="/" className="text-sm underline">Na začetno stran</a></div>
             <div><h1 className="text-2xl font-bold tracking-tight">Dobrodošli</h1><p className="text-sm text-slate-500 mt-1">Prijavite se v svoj delovni prostor.</p></div>
             {challenge ? <label className="block">Novo geslo (vsaj 10 znakov)
               <input className={inp} type="password" autoComplete="new-password" minLength={10} maxLength={256} required value={newPassword} onChange={e=>setNewPassword(e.target.value)}/>
@@ -532,6 +539,8 @@ export default function App() {
               <a className={btnS} href="/?recover">Pozabljeno geslo</a>
               {challenge&&<button type="button" className={btnS} onClick={()=>{setChallenge("");setNewPassword("");setMsg("");}}>Nazaj na prijavo</button>}
             </div>
+            <nav aria-label="Povezave" className="flex flex-wrap gap-3 border-t pt-4 text-sm text-teal-700"><a className="underline" href="/#cenik">Paketi</a><a className="underline" href="/?portal">Portal za stranke</a><a className="underline" href="/#faq">Pomoč</a></nav>
+            <Support/>
           </form>
         </main>
       </div>
@@ -662,13 +671,13 @@ export default function App() {
   return (
     <div className="portal flex flex-col">
       <PortalHeader identity={profile.display_name||profile.email} logout={logout} security={()=>setSecurity(true)}
-        nav={<>{([["dashboard","Pregled"],["racuni","Računi"],["clients","Stranke"],["employees","Sodelavci"],["audit","Zgodovina"],["minimax","Minimax"]] as const)
+        nav={<>{([["dashboard","Pregled"],["racuni","Računi"],["clients","Stranke"],["employees","Sodelavci"],["minimax","Minimax"],["packages","Paketi"]] as const)
           .filter(([t])=>(!scanner||t==="racuni")&&(t!=="employees"||admin)&&(t!=="minimax"||canApprove))
           .map(([t,label])=><button key={t} aria-current={tab===t?"page":undefined} onClick={()=>setTab(t)}>{label}</button>)}</>}/>
       <main className="portal-width flex-1 space-y-5 py-5 lg:py-8">
         {tab==="dashboard"&&<Summary label="Računovodstvo" title={"Pozdravljeni, "+profile.display_name}
           action={<button className="portal-cta" onClick={()=>setTab("racuni")}>+ Naloži dokumente</button>}
-          stats={[["Naloženi računi",overview?.total??list.length],["V pregledu",list.filter(i=>i.stanje==="Čaka na pregled").length],
+          onStatClick={openDashboardStat} stats={[["Naloženi računi",overview?.total??list.length],["V pregledu",list.filter(i=>i.stanje==="Čaka na pregled").length],
             ["Pripravljeni za prenos",list.filter(i=>i.stanje==="Pripravljen za prenos").length],
             ["Osnutki v Minimaxu",list.filter(i=>i.stanje==="Osnutek v Minimaxu").length],["Poslovne stranke",clients.length]]}/>}
         <div className="flex flex-wrap gap-3 justify-between items-center">
@@ -679,7 +688,8 @@ export default function App() {
             {admin&&dbType==="sqlite"&&<span className="text-amber-700">SQLite: preveri trajno shranjevanje na Renderju.</span>}
           </div>
         </div>
-        <Credits key={tok} token={tok} admin={admin}/>
+        {tab==="packages"&&<section className="space-y-5"><PlanCatalog/>{admin&&<SubscriptionSettings key={tok} token={tok} admin={admin}/>}</section>}
+        {tab==="dashboard"&&admin&&<PlanInquiries token={tok}/>}
         <Work key={"work-"+tok} token={tok} companies={clients} docs={list} admin={admin}/>
         {tab==="clients"&&admin&&<Inbox key={"inbox-"+tok} token={tok} accounts={employees}/> }
         {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
@@ -698,30 +708,24 @@ export default function App() {
             const assigned=clients.find(client=>client.id===account.clients[0]);
             return <div key={account.id} className="flex flex-wrap justify-between gap-2 border-t pt-2">
               <div><p className="font-medium">{assigned?.name || account.requested_company || account.email}</p>
-                <p className="text-sm text-slate-500">{account.email} · {account.active?(assigned?"Podjetje dodeljeno":"Čaka na dodelitev"):"Dostop izklopljen"}</p></div>
-              <button className={btnS} onClick={()=>editPortalAccount(account)}>{assigned?"Uredi dostop":"Dodeli podjetje"}</button>
+                <p className="text-sm text-slate-500">{account.email} · {account.active?(assigned?"Aktiven portal":"Manjka naziv podjetja"):"Dostop izklopljen"}</p></div>
+              <div className="flex flex-wrap gap-2"><button className={btnS} onClick={()=>editPortalAccount(account)}>Uredi dostop</button><button className={btnS+" text-red-700"} onClick={()=>removePortalAccount(account)}>Odstrani iz portala</button></div>
             </div>;
           })}
           {!employees.some(account=>account.role==="stranka")&&<p className="text-sm text-slate-500">Ni registriranih strank.</p>}
         </div>}{admin&&<div className={`${card} p-5 space-y-3`}><h2 className="font-semibold">{companyForm.id?"Uredi stranko":"Nova stranka"}</h2><div className="grid sm:grid-cols-2 gap-3">{[["name","Naziv"],["tax","Davčna številka"],["registration","Matična številka"],["address","Naslov"],["contact","Kontakt"],["minimax_org","ID organizacije Minimax"]].map(([k,l])=><label key={k} className="text-sm">{l}<input className={inp} value={companyForm[k]||""} onChange={e=>setCompanyForm({...companyForm,[k]:e.target.value})}/></label>)}</div>{!companyForm.id&&<fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
             <legend className="px-1 text-sm font-semibold">Dostop do portala</legend>
             <label className="block text-sm">Uporabniški račun<select className={inp} value={onboarding.mode} onChange={e=>setOnboarding({mode:e.target.value,accountId:"",email:"",name:"",password:""})}>
-              <option value="company">Samo dodaj podjetje</option><option value="existing">Poveži registrirano stranko</option><option value="new">Ustvari račun za stranko</option>
+              <option value="company">Samo dodaj podjetje</option><option value="new">Ustvari račun za stranko</option>
             </select></label>
-            {onboarding.mode==="existing"&&<label className="block text-sm">Račun brez dodeljenega podjetja
-              <select className={inp} value={onboarding.accountId} onChange={e=>setOnboarding({...onboarding,accountId:e.target.value})}>
-                <option value="">Izberi račun</option>
-                {employees.filter(a=>a.role==="stranka"&&a.active&&!a.clients.length).map(a=><option key={a.id} value={a.id}>{a.requested_company? a.requested_company+" · ":""}{a.email}</option>)}
-              </select>
-            </label>}
             {onboarding.mode==="new"&&<div className="grid gap-3 sm:grid-cols-3">
               <label className="text-sm">Ime in priimek<input className={inp} autoComplete="off" maxLength={120} value={onboarding.name} onChange={e=>setOnboarding({...onboarding,name:e.target.value})}/></label>
               <label className="text-sm">E-pošta<input className={inp} type="email" autoComplete="off" value={onboarding.email} onChange={e=>setOnboarding({...onboarding,email:e.target.value})}/></label>
               <label className="text-sm">Začasno geslo (vsaj 10 znakov)<input className={inp} type="password" autoComplete="new-password" maxLength={256} value={onboarding.password} onChange={e=>setOnboarding({...onboarding,password:e.target.value})}/></label>
             </div>}
           </fieldset>}
-          <button className={btnP} disabled={savingCompany} onClick={saveCompany}>{savingCompany?"Shranjujem …":!companyForm.id&&onboarding.mode!=="company"?"Shrani podjetje in dostop":"Shrani stranko"}</button></div>}<div className="grid sm:grid-cols-2 gap-3">{clients.map(c=><div key={c.id} className={`${card} p-4 space-y-2`}><h2 className="font-bold">{c.name}</h2><p className="text-sm text-slate-500">Davčna: {c.tax} · Minimax: {c.minimax_org||"ni nastavljen"}</p><p className="text-sm">{c.address} {c.contact}</p><button className={btnS} onClick={()=>{setClientId(String(c.id));setTab("racuni");}}>Računi stranke</button>{admin&&<button className={btnS} onClick={()=>setCompanyForm({...c})}>Uredi</button>}</div>)}</div></section>}
-        {tab === "employees" && admin && <section className="space-y-4"><div><h1 className="text-2xl font-bold">Uporabniki</h1><p className="text-sm text-slate-500">Vsi registrirani uporabniki, njihove pravice in nedavna aktivnost. Seznam se osveži vsakih 30 sekund.</p></div><div className={`${card} p-4 space-y-2`}><h2 className="font-bold">Skupno delovno okolje</h2><p className="text-sm text-slate-500">Skupni dostop omogoči samo zaposlenim, ki smejo videti vse račune in stranke. Vloge za urejanje in potrjevanje ostanejo enake.</p><button className={btnP} onClick={()=>changeSharedAccess(employees.filter(e=>e.active&&e.role==="pregledovalec"&&!e.shared_access).map(e=>e.id),true)} disabled={!employees.some(e=>e.active&&e.role==="pregledovalec"&&!e.shared_access)}>Omogoči skupni dostop vsem aktivnim sodelavcem</button></div><div className="grid grid-cols-2 md:grid-cols-4 gap-3">{[["Vsi uporabniki",employees.length],["Omogočeni",employees.filter(e=>e.active).length],["Nedavno aktivni",employees.filter(e=>e.recently_active).length],["Deaktivirani",employees.filter(e=>!e.active).length]].map(([label,n])=><div key={String(label)} className={`${card} p-4`}><p className="text-sm text-slate-500">{label}</p><p className="text-2xl font-bold">{n}</p></div>)}</div><div className={`${card} p-4 grid sm:grid-cols-2 gap-3`}><input className={inp} placeholder="Išči po imenu ali e-naslovu" value={userSearch} onChange={e=>setUserSearch(e.target.value)}/><select className={inp} value={userStatus} onChange={e=>setUserStatus(e.target.value)}><option value="">Vsi uporabniki</option><option value="recent">Nedavno aktivni</option><option value="enabled">Omogočeni</option><option value="disabled">Deaktivirani</option></select><p className="text-xs text-slate-500 sm:col-span-2">Nedavno aktiven pomeni zaznano aktivnost v zadnjih 2 minutah, ne nujno trenutno prijavljen. Stare prijave niso bile zabeležene.</p></div><div id="account-editor" className={`${card} scroll-mt-4 p-5 space-y-3`}><h2 className="font-bold">{employeeForm.role==="stranka" ? (employeeForm.id ? "Uredi dostop stranke" : "Nov račun za stranko") : (employeeForm.id ? "Uredi zaposlenega" : "Nov uporabnik")}</h2><input className={inp} placeholder="Ime in priimek" maxLength={120} value={employeeForm.display_name||""} onChange={e=>setEmployeeForm({...employeeForm,display_name:e.target.value})}/><input className={inp} placeholder="E-naslov" value={employeeForm.email} onChange={e=>setEmployeeForm({...employeeForm,email:e.target.value})}/><input className={inp} type="password" placeholder="Začetno ali novo začasno geslo (pusti prazno brez ponastavitve)" value={employeeForm.password} onChange={e=>setEmployeeForm({...employeeForm,password:e.target.value})}/><select className={inp} aria-label="Vloga uporabnika" value={employeeForm.role} disabled={!!employeeForm.id && employeeForm.role==="stranka"} onChange={e=>setEmployeeForm({...employeeForm,role:e.target.value,...(e.target.value==="stranka"?{clients:[],shared_access:false}:{})})}>{["admin","racunovodja","pregledovalec","zaposleni","stranka"].map(r=><option key={r}>{r}</option>)}</select><label className="flex gap-2"><input type="checkbox" checked={employeeForm.active} onChange={e=>setEmployeeForm({...employeeForm,active:e.target.checked})}/>Aktiven</label>{employeeForm.role==="stranka" ? <>
+          <button className={btnP} disabled={savingCompany} onClick={saveCompany}>{savingCompany?"Shranjujem …":!companyForm.id&&onboarding.mode!=="company"?"Shrani podjetje in dostop":"Shrani stranko"}</button></div>}<div className="grid sm:grid-cols-2 gap-3">{clients.map(c=><div key={c.id} className={`${card} p-4 space-y-2`}><button className="flex items-center gap-3 text-left w-full rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 p-2" onClick={()=>openCompanyFolder(c.id)}><span className="text-2xl" aria-hidden="true">📁</span><span className="min-w-0"><span className="block font-bold break-words">{c.name}</span><span className="block text-sm text-slate-500">{list.filter(i=>i.client_id===c.id).length} dokumentov</span></span></button><p className="text-sm text-slate-500">Davčna: {c.tax||"ni vnesena"} · Minimax: {c.minimax_org||"ni nastavljen"}</p><p className="text-sm">{c.address} {c.contact}</p><button className={btnS} onClick={()=>openCompanyFolder(c.id)}>Odpri mapo</button>{admin&&<button className={btnS} onClick={()=>setCompanyForm({...c})}>Uredi</button>}</div>)}</div></section>}
+        {tab === "employees" && admin && <section className="space-y-4"><div><h1 className="text-2xl font-bold">Uporabniki</h1><p className="text-sm text-slate-500">Vsi registrirani uporabniki, njihove pravice in nedavna aktivnost. Seznam se osveži vsakih 30 sekund.</p></div><div className={`${card} p-4 space-y-2`}><h2 className="font-bold">Skupno delovno okolje</h2><p className="text-sm text-slate-500">Skupni dostop omogoči samo zaposlenim, ki smejo videti vse račune in stranke. Vloge za urejanje in potrjevanje ostanejo enake.</p><button className={btnP} onClick={()=>changeSharedAccess(employees.filter(e=>e.active&&e.may_share&&!e.shared_access).map(e=>e.id),true)} disabled={!employees.some(e=>e.active&&e.may_share&&!e.shared_access)}>Omogoči skupni dostop vsem aktivnim sodelavcem</button></div><div className="grid grid-cols-2 md:grid-cols-4 gap-3">{[["Vsi uporabniki",employees.length],["Omogočeni",employees.filter(e=>e.active).length],["Nedavno aktivni",employees.filter(e=>e.recently_active).length],["Deaktivirani",employees.filter(e=>!e.active).length]].map(([label,n])=><div key={String(label)} className={`${card} p-4`}><p className="text-sm text-slate-500">{label}</p><p className="text-2xl font-bold">{n}</p></div>)}</div><div className={`${card} p-4 grid sm:grid-cols-2 gap-3`}><input className={inp} placeholder="Išči po imenu ali e-naslovu" value={userSearch} onChange={e=>setUserSearch(e.target.value)}/><select className={inp} value={userStatus} onChange={e=>setUserStatus(e.target.value)}><option value="">Vsi uporabniki</option><option value="recent">Nedavno aktivni</option><option value="enabled">Omogočeni</option><option value="disabled">Deaktivirani</option></select><p className="text-xs text-slate-500 sm:col-span-2">Nedavno aktiven pomeni zaznano aktivnost v zadnjih 2 minutah, ne nujno trenutno prijavljen. Stare prijave niso bile zabeležene.</p></div><div id="account-editor" className={`${card} scroll-mt-4 p-5 space-y-3`}><h2 className="font-bold">{employeeForm.role==="stranka" ? (employeeForm.id ? "Uredi dostop stranke" : "Nov račun za stranko") : (employeeForm.id ? "Uredi zaposlenega" : "Nov uporabnik")}</h2><input className={inp} placeholder="Ime in priimek" maxLength={120} value={employeeForm.display_name||""} onChange={e=>setEmployeeForm({...employeeForm,display_name:e.target.value})}/><input className={inp} placeholder="E-naslov" value={employeeForm.email} onChange={e=>setEmployeeForm({...employeeForm,email:e.target.value})}/><input className={inp} type="password" placeholder="Začetno ali novo začasno geslo (pusti prazno brez ponastavitve)" value={employeeForm.password} onChange={e=>setEmployeeForm({...employeeForm,password:e.target.value})}/><select className={inp} aria-label="Vloga uporabnika" value={employeeForm.role} disabled={!!employeeForm.id && employeeForm.role==="stranka"} onChange={e=>setEmployeeForm({...employeeForm,role:e.target.value,...(e.target.value==="stranka"?{clients:[],shared_access:false}:{})})}>{(profile.org_id===1?["racunovodja","pregledovalec","zaposleni","stranka"]:["admin","racunovodja","pregledovalec","zaposleni","stranka"]).map(r=><option key={r}>{r}</option>)}</select><label className="flex gap-2"><input type="checkbox" checked={employeeForm.active} onChange={e=>setEmployeeForm({...employeeForm,active:e.target.checked})}/>Aktiven</label>{employeeForm.role==="stranka" ? <>
               {employeeForm.requested_company&&<p className="text-sm">Naziv ob registraciji: <strong>{employeeForm.requested_company}</strong></p>}
               <label className="block text-sm font-semibold">Podjetje stranke
                 <select className={inp} value={employeeForm.clients[0] ?? ""}
@@ -733,15 +737,14 @@ export default function App() {
               </label>
               {!clients.length&&<p className="text-sm">Najprej dodaj podjetje v zavihku Stranke.</p>}
             </> : <>
-              {employeeForm.role==="pregledovalec"&&<label className="flex gap-2"><input type="checkbox" checked={!!employeeForm.shared_access} onChange={e=>setEmployeeForm({...employeeForm,shared_access:e.target.checked})}/>Skupni dostop do vseh računov in strank</label>}
+              {(employeeForm.role==="pregledovalec" || (employeeForm.role==="racunovodja"&&employeeForm.may_share))&&<label className="flex gap-2"><input type="checkbox" checked={!!employeeForm.shared_access} onChange={e=>setEmployeeForm({...employeeForm,shared_access:e.target.checked})}/>Skupni dostop do vseh računov in strank</label>}
               <p className="font-semibold text-sm">Dodeljene stranke</p>
               {clients.map(c=><label key={c.id} className="flex gap-2 text-sm"><input type="checkbox" checked={employeeForm.clients.includes(c.id)} onChange={e=>setEmployeeForm({...employeeForm,clients:e.target.checked?[...employeeForm.clients,c.id]:employeeForm.clients.filter((x:number)=>x!==c.id)})}/>{c.name}</label>)}
             </>}
-            <button className={btnP} onClick={saveEmployee}>{employeeForm.role==="stranka"?"Shrani dostop stranke":"Shrani uporabnika"}</button>{employeeForm.role==="stranka"&&<a href="/?portal" target="_blank" rel="noopener noreferrer" className="text-sm underline block">Odpri ločen portal za stranke</a>}</div>{employees.filter(e=>(`${e.display_name||""} ${e.email}`.toLowerCase().includes(userSearch.trim().toLowerCase())) && (!userStatus || (userStatus==="recent"?e.recently_active:userStatus==="enabled"?e.active:!e.active))).map(e=><div key={e.id} className={`${card} p-4 flex justify-between items-center`}><div><b>{e.display_name || e.email}</b>{e.role==="stranka"&&e.requested_company&&<p className="text-sm text-slate-500">{e.clients.length ? "Prijavljeno podjetje" : "Čaka na povezavo"} · {e.requested_company}</p>}{e.display_name&&<p className="text-sm text-slate-500">{e.email}</p>}<p className="text-sm text-slate-500">{e.role} · {e.active?"Omogočen":"Deaktiviran"} · {e.shared_access?"Skupni dostop":"Omejen dostop"}</p><p className="text-sm font-medium">Naloženih računov: {list.filter(i=>i.user_id===e.id).length}</p><p className="text-sm mt-1"><span className={e.recently_active?"text-emerald-600 font-medium":"text-slate-500"}>{e.recently_active?"● Nedavno aktiven":"○ Ni nedavne aktivnosti"}</span></p><p className="text-xs text-slate-500">Zadnja prijava: {e.last_login?new Date(e.last_login).toLocaleString("sl-SI"):"Ni zabeležena"}</p><p className="text-xs text-slate-500">Zadnja aktivnost: {e.last_seen?new Date(e.last_seen).toLocaleString("sl-SI"):"Ni zabeležena"}</p>{nameEdit&&nameEdit.id===e.id&&<div className="mt-2 flex flex-wrap gap-2"><input className={inp} aria-label="Ime in priimek" maxLength={120} value={nameEdit.value} onChange={ev=>setNameEdit({id:e.id,value:ev.target.value})}/><button className={btnP} onClick={saveEmployeeName}>Shrani ime</button><button className={btnS} onClick={()=>setNameEdit(null)}>Prekliči</button></div>}</div><div className="flex flex-wrap gap-2"><button className={btnP} onClick={()=>showUserInvoices(e.id)}>Računi</button><button className={btnS} onClick={()=>showUserActivity(e.id)}>Aktivnost</button>{e.role!=="admin"&&e.role!=="stranka"&&e.active&&<button className={btnS} onClick={()=>changeSharedAccess([e.id],!e.shared_access)}>{e.shared_access?"Omeji dostop":"Omogoči skupni dostop"}</button>}<button className={btnS} onClick={()=>setNameEdit({id:e.id,value:e.display_name||""})}>Uredi ime</button>{e.id!==profile.id&&<button className={btnS} onClick={()=>{
+            <button className={btnP} onClick={saveEmployee}>{employeeForm.role==="stranka"?"Shrani dostop stranke":"Shrani uporabnika"}</button>{employeeForm.role==="stranka"&&<a href="/?portal" target="_blank" rel="noopener noreferrer" className="text-sm underline block">Odpri ločen portal za stranke</a>}</div>{employees.filter(e=>(`${e.display_name||""} ${e.email}`.toLowerCase().includes(userSearch.trim().toLowerCase())) && (!userStatus || (userStatus==="recent"?e.recently_active:userStatus==="enabled"?e.active:!e.active))).map(e=><div key={e.id} className={`${card} p-4 flex justify-between items-center`}><div><b>{e.display_name || e.email}</b>{e.role==="stranka"&&e.requested_company&&<p className="text-sm text-slate-500">{e.clients.length ? "Prijavljeno podjetje" : "Čaka na povezavo"} · {e.requested_company}</p>}{e.display_name&&<p className="text-sm text-slate-500">{e.email}</p>}<p className="text-sm text-slate-500">{e.role} · {e.active?"Omogočen":"Deaktiviran"} · {e.shared_access?"Skupni dostop":"Omejen dostop"}</p><p className="text-sm font-medium">Naloženih računov: {list.filter(i=>i.user_id===e.id).length}</p><p className="text-sm mt-1"><span className={e.recently_active?"text-emerald-600 font-medium":"text-slate-500"}>{e.recently_active?"● Nedavno aktiven":"○ Ni nedavne aktivnosti"}</span></p><p className="text-xs text-slate-500">Zadnja prijava: {e.last_login?new Date(e.last_login).toLocaleString("sl-SI"):"Ni zabeležena"}</p><p className="text-xs text-slate-500">Zadnja aktivnost: {e.last_seen?new Date(e.last_seen).toLocaleString("sl-SI"):"Ni zabeležena"}</p>{nameEdit&&nameEdit.id===e.id&&<div className="mt-2 flex flex-wrap gap-2"><input className={inp} aria-label="Ime in priimek" maxLength={120} value={nameEdit.value} onChange={ev=>setNameEdit({id:e.id,value:ev.target.value})}/><button className={btnP} onClick={saveEmployeeName}>Shrani ime</button><button className={btnS} onClick={()=>setNameEdit(null)}>Prekliči</button></div>}</div><div className="flex flex-wrap gap-2"><button className={btnP} onClick={()=>showUserInvoices(e.id)}>Računi</button>{e.may_share&&e.active&&<button className={btnS} onClick={()=>changeSharedAccess([e.id],!e.shared_access)}>{e.shared_access?"Omeji dostop":"Omogoči skupni dostop"}</button>}<button className={btnS} onClick={()=>setNameEdit({id:e.id,value:e.display_name||""})}>Uredi ime</button>{e.id!==profile.id&&<button className={btnS} onClick={()=>{
               setEmployeeForm({...e,password:""});
               requestAnimationFrame(()=>document.getElementById("account-editor")?.scrollIntoView({block:"start"}));
             }}>{e.role==="stranka"?"Uredi dostop stranke":"Uredi"}</button>}</div></div>)}</section>}
-        {tab === "audit" && <section className="space-y-4"><h1 className="text-2xl font-bold">Revizijska sled</h1><select className={inp} value={auditActor} onChange={e=>{setEvents([]);setAuditActor(e.target.value);}}><option value="">Vsi zaposleni</option>{team.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select><p className="text-sm text-slate-500">Zadnjih 500 zabeleženih dogodkov za izbrani filter.</p>{!events.length&&<p>Ni zabeleženih dogodkov.</p>}{events.map(e=><div key={e.id} className={`${card} p-4`}><b>{e.action.replaceAll("_"," ")}</b><p className="text-sm text-slate-500">{new Date(e.created+"Z").toLocaleString("sl-SI")} · {e.user_name || `Uporabnik #${e.user_id}`} · račun #{e.invoice_id||"—"}</p><p className="text-xs break-all">{JSON.stringify(e.details)}</p></div>)}</section>}
         {tab === "minimax" && (
           <section className="space-y-6">
             <div><h1 className="text-2xl font-bold tracking-tight">Minimax</h1><p className="text-sm text-slate-500 mt-1">Stanje povezave, pregled prenosov in zgodovina.</p></div>
@@ -788,7 +791,7 @@ export default function App() {
           </section>)}
 
         {tab === "racuni" && (<>
-          <div><h1 className="text-2xl font-bold tracking-tight">Računi</h1><p className="text-sm text-slate-500 mt-1">Naložite dokumente, preverite prebrane podatke in pripravite izvoz.</p></div>
+          <div><h1 className="text-2xl font-bold tracking-tight">{clientId?"📁 "+(clients.find(c=>String(c.id)===clientId)?.name||"Mapa podjetja"):"Računi"}</h1><p className="text-sm text-slate-500 mt-1">Naložite dokumente, preverite prebrane podatke in pripravite izvoz.</p>{clientId&&<button type="button" className="text-sm text-teal-700 underline mt-2" onClick={()=>{setClientId("");setChecked(new Set());setSel(null);setPrev(null);setDirty(false);}}>Prikaži vse račune</button>}</div>
           <section
             onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
             onDrop={e => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}

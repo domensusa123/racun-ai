@@ -121,7 +121,21 @@ export function Landing(){
     <section className="grid md:grid-cols-2 gap-8 py-12">
       <div id="faq"><h2 className="text-2xl font-bold mb-4">Pogosta vprašanja</h2>
         {Object.entries({"Kaj se zgodi ob porabi kvote?":"Nova branja se ustavijo. Shranjeni dokumenti ostanejo dostopni.","Ali lahko sodeluje več zaposlenih?":"Administrator doda uporabnike in jim dodeli stranke.","Kako prenesem več računov?":"Izberite dokumente in prenesite skupni ZIP z razpoložljivimi PDF in XML datotekami."}).map(([q,a])=><details key={q} className="border-b py-4"><summary className="font-semibold cursor-pointer">{q}</summary><p className="mt-2">{a}</p></details>)}
-        <div id="kontakt" className="mt-6 space-y-2"><h3 className="font-bold">Kontakt</h3><Support/>{c?.contact&&<a className="underline" href={"mailto:"+c.contact}>{c.contact}</a>}</div></div>
+        <div id="kontakt" className="mt-6 space-y-3 scroll-mt-5">
+          <h3 className="font-bold">Kontakt</h3>
+          <div className="space-y-3 text-sm">
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
+              <p><strong>Maja</strong> · <a className="underline underline-offset-2" href="tel:+38640618768">040-618-768</a></p>
+              <a className="block break-all underline underline-offset-2" href="mailto:maja.susa@racunovodski-servis-domen.si">maja.susa@racunovodski-servis-domen.si</a>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
+              <p><strong>Mirko</strong> · <a className="underline underline-offset-2" href="tel:+38641519739">041-519-739</a></p>
+              <a className="block break-all underline underline-offset-2" href="mailto:mirko.susa@racunovodski-servis-domen.si">mirko.susa@racunovodski-servis-domen.si</a>
+            </div>
+          </div>
+          <Support/>
+          {c?.contact&&<a className="block break-all underline" href={"mailto:"+c.contact}>{c.contact}</a>}
+        </div></div>
       <form id="preizkus" className="bg-white border rounded-2xl p-6 space-y-3" onSubmit={async e=>{
         e.preventDefault()
         try{

@@ -26,3 +26,7 @@ Uradni viri: https://moj.minimax.si/SI/API/Home/ModuleDetails/ReceivedInvoice ; 
 ## Varnost pred produkcijo
 
 HTTPS reverse proxy z omejitvijo nalaganja, rate limiting, preverjanje zlonamernih datotek, politika hrambe, varnostne kopije z rednimi testi obnovitve, pogodbe z obdelovalci podatkov in varnostni pregled so nujni. Omejitev prijav v aplikaciji je lokalna posameznemu procesu, JWT ostaja v localStorage. Glej POROCILO.md za odprte omejitve.
+
+## Samodejna e-pošta za uporabnike
+
+Registracija in obnova gesla potrebujeta ponudnika za pošiljanje e-pošte. Na brezplačnem Renderju uporabi Resend prek HTTPS, saj standardna vrata SMTP niso na voljo. V Resendu preveri domeno (priporočena je ločena poddomena za obvestila), ustvari ključ z dovoljenjem za pošiljanje in na storitvi Render nastavi spremenljivki `RESEND_API_KEY` in `RESEND_FROM` (npr. `Račun AI <noreply@obvestila.example.com>`). Ključa ne vstavljaj v repozitorij. Po uvedbi preveri, da testna registracija prejme 10-mestno kodo; koda velja 15 minut. Ob neuspešni oddaji se podatki o napaki zapišejo v strežniški dnevnik brez vsebine kode, naslova prejemnika ali ključa. Obstoječi transport SMTP ostane podprt, če je ustrezno nastavljen.

@@ -100,15 +100,15 @@ export function Landing(){
   return <div className="bg-[#f4f7f8] text-[#102c49] min-h-screen">
     <main className="max-w-6xl mx-auto px-6">
     <header className="flex flex-wrap gap-4 items-center justify-between py-6"><a href="/"><Wordmark/></a>
-    <nav className="flex flex-wrap gap-4 sm:gap-7 text-sm font-medium"><a className="hover:underline" href="#kako-deluje">Kako deluje</a><a className="hover:underline" href="#cenik">Paketi</a><a className="hover:underline" href="#faq">Vprašanja</a><a className="hover:underline" href="#kontakt">Kontakt</a></nav><div className="flex flex-wrap gap-2">
-      <a className="inline-flex items-center rounded-xl border border-teal-700 px-5 py-3 font-semibold text-teal-800 hover:bg-teal-50" href="/?portal">Prijava za stranke</a>
-      <a className={button} href="/?login">Prijava za računovodje →</a>
-    </div></header>
+    <nav className="flex flex-wrap gap-4 sm:gap-7 text-sm font-medium"><a className="hover:underline" href="#kako-deluje">Kako deluje</a><a className="hover:underline" href="#cenik">Paketi</a><a className="hover:underline" href="#faq">Vprašanja</a><a className="hover:underline" href="#kontakt">Kontakt</a></nav></header>
     <section id="kako-deluje" className="grid lg:grid-cols-2 gap-10 items-center py-14 lg:py-24">
       <div><p className="text-teal-700 text-sm font-bold tracking-widest">ZA RAČUNOVODSKE SERVISE IN PODJETJA</p>
       <h1 className="mt-5 text-5xl sm:text-6xl font-bold tracking-tight">Od računa do pregleda v nekaj klikih.</h1>
       <p className="my-7 text-lg text-slate-600">Stranka odda PDF ali fotografijo. AI prebere podatke, vi preverite zneske ob izvirniku in pripravite izvoz eSLOG.</p>
-      <a href="#preizkus" className={button}>Brezplačen preizkus →</a> <a className="inline-block p-3" href="?portal">Portal za stranke</a></div>
+      <div className="grid gap-3 sm:grid-cols-2">
+         <a className="flex min-h-[92px] flex-col justify-center gap-1 rounded-2xl bg-[#102c49] px-5 py-4 text-white hover:bg-blue-900 focus-visible:outline focus-visible:outline-teal-600" href="/?portal"><strong className="text-lg">Portal za stranke</strong><span className="text-sm text-slate-200">Oddaja dokumentov →</span></a>
+         <a className="flex min-h-[92px] flex-col justify-center gap-1 rounded-2xl border-2 border-[#102c49] bg-white px-5 py-4 text-[#102c49] hover:bg-slate-50 focus-visible:outline focus-visible:outline-teal-600" href="/?login"><strong className="text-lg">Portal za računovodje</strong><span className="text-sm text-slate-600">Delovno okolje →</span></a>
+       </div><a href="#preizkus" className="mt-5 inline-block font-semibold text-teal-800 underline underline-offset-4">Brezplačen preizkus</a></div>
       <div className="bg-[#102c49] rounded-3xl p-6 sm:p-10 shadow-xl">
         <div className="flex flex-wrap justify-between text-white text-sm mb-5 gap-2"><strong>Kako deluje Račun AI?</strong><span className="text-lime-300">Interaktivni primer</span></div>
         <div className="flex flex-wrap gap-2 mb-4">{[["upload","Oddaja"],["read","AI branje"],["export","Izvoz"]].map(([key,label])=><button type="button" key={key} aria-pressed={demo===key} onClick={()=>setDemo(key)} className={"rounded-lg px-3 py-2 text-sm font-semibold "+(demo===key?"bg-lime-200 text-[#102c49]":"bg-white/10 text-white hover:bg-white/20")}>{label}</button>)}</div>
@@ -146,7 +146,7 @@ export function Landing(){
           const r=await fetch("/api/auth/trial",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.fromEntries(new FormData(e.currentTarget)))})
           const j=await r.json()
           if(!r.ok)throw Error(typeof j.detail==="string"?j.detail:"Preverite podatke.")
-          localStorage.setItem("tok",j.token);location.assign("/")
+          localStorage.setItem("tok",j.token);location.assign("/?login")
         }catch(e){set(String(e))}
       }}><h2 className="font-bold text-2xl">Ustvarite organizacijo</h2>
       {trial&&<p>{trial.days} dni · {trial.quota} dokumentov · brez kartice</p>}

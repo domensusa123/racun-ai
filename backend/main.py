@@ -403,6 +403,11 @@ class Cred(BaseModel):
     password: str = Field(max_length=256)
     code: str = ""
     second_factor: str = Field(default="",max_length=40)
+    portal: str|None = Field(default=None,pattern="^(staff|client)$")
+
+
+def matches_portal(user, portal):
+    return portal is None or (user.role=="stranka") == (portal=="client")
 
 
 def token(u):
@@ -501,6 +506,7 @@ def register_client(b: PortalRegistration, request: Request, s=Depends(db)):
 class CodeRequest(BaseModel):
     purpose:str=Field(pattern="^(trial|reset|client)$")
     email:str=Field(max_length=254)
+    portal:str|None=Field(default=None,pattern="^(staff|client)$")
 
 
 class TrialRegistration(VerifiedClient):
@@ -511,6 +517,7 @@ class Recovery(BaseModel):
     email:str=Field(max_length=254)
     verification:str=Field(pattern="^[0-9]{10}$")
     password:str=Field(min_length=12,max_length=256)
+    portal:str|None=Field(default=None,pattern="^(staff|client)$")
 
 
 @app.post("/api/auth/code",status_code=202)
@@ -521,7 +528,7 @@ def email_code(b:CodeRequest,request:Request,tasks:BackgroundTasks,s=Depends(db)
     email=verification.address(b.email)
     verification.limit(s,"send:"+verification.canonical(email),3,900)
     user=s.query(User).filter_by(email=email).first()
-    if (b.purpose in ("trial","client") and not user) or (b.purpose=="reset" and user and user.active):
+    if (b.purpose in ("trial","client") and not user) or (b.purpose=="reset" and user and user.active and not user.portal_removed and matches_portal(user,b.portal)):
         code=verification.issue(s,email,b.purpose,user.session_version if user else None)
         tasks.add_task(verification.deliver,email,b.purpose,code)
     return {"ok":True}
@@ -533,7 +540,7 @@ def recover(b:Recovery,request:Request,s=Depends(db)):
     email=verification.address(b.email)
     verification.limit(s,"guess:"+email,6,900)
     user=s.query(User).filter_by(email=email,active=True).with_for_update().first()
-    if not user: raise HTTPException(400,"Koda je neveljavna ali je potekla.")
+    if not user or user.portal_removed or not matches_portal(user,b.portal): raise HTTPException(400,"Koda je neveljavna ali je potekla.")
     verification.consume(s,email,"reset",b.verification,user.session_version)
     tenancy.set_scope(s,user.org_id)
     user.pw=hpw(b.password)
@@ -580,7 +587,7 @@ def login(c: Cred, request: Request, s=Depends(db)):
     if not u:
         raise HTTPException(401,"Napačen e-naslov ali geslo.")
     lock_auth_user(s,u)
-    if not u.active or u.portal_removed or not u.pw or not vpw(c.password,u.pw):
+    if not u.active or u.portal_removed or not matches_portal(u,c.portal) or not u.pw or not vpw(c.password,u.pw):
         raise HTTPException(401,"Napačen e-naslov ali geslo.")
     if getattr(s.get(payments.Merchant,u.org_id),"blocked",False): raise HTTPException(403,"Organizacija je začasno blokirana.")
     if u.totp_secret:
@@ -613,6 +620,7 @@ def lock_auth_user(s,u):
 class PasswordChange(BaseModel):
     challenge: str = Field(max_length=2048)
     password: str = Field(min_length=10,max_length=256)
+    portal: str|None = Field(default=None,pattern="^(staff|client)$")
 
 
 @app.post("/api/auth/change-initial-password")
@@ -627,7 +635,7 @@ def change_initial_password(b:PasswordChange,request:Request,s=Depends(db)):
     if not user: raise HTTPException(401,"Prijava je potekla.")
     tenancy.set_scope(s,user.org_id)
     lock_auth_user(s,user)
-    if not user.active or not user.password_change or claims.get("v")!=user.session_version:
+    if not user.active or user.portal_removed or not matches_portal(user,b.portal) or not user.password_change or claims.get("v")!=user.session_version:
         raise HTTPException(401,"Prijava je potekla. Prijavi se ponovno.")
     if vpw(b.password,user.pw):
         raise HTTPException(400,"Novo geslo mora biti drugačno od začetnega.")
@@ -2724,3 +2732,4 @@ def configure(target:str,b:Config,s=Depends(db)):
 
 if os.path.isdir("static"):
     app.mount("/", StaticFiles(directory="static", html=True), name="static")
+

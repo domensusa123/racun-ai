@@ -1,6 +1,6 @@
 import {submitDocumentDownload} from "./download"
 import {Work} from "./Work"
-import {Landing,Inbox,PlanInquiries,SubscriptionSettings,Support} from "./SaaS"
+import {Inbox,PlanInquiries,SubscriptionSettings,Support} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
 import { inp, btnP, btnS, card } from "./uiStyles";
 import { useCallback, useEffect, useState, useRef } from "react";
@@ -373,17 +373,14 @@ export default function App() {
   const auth = async (kind: "login" | "register") => {
     try {
       const endpoint=challenge?"change-initial-password":kind;
-      const body=challenge?{challenge,password:newPassword}:{email:em,password:pw,code,second_factor:otp};
+      const body=challenge?{challenge,password:newPassword,portal:"staff"}:{email:em,password:pw,code,second_factor:otp,portal:"staff"};
       const response=await fetch(`/api/auth/${endpoint}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
       const result=await response.json();
       if(!response.ok)throw new Error(typeof result.detail==="string"?result.detail:"Preveri vnesene podatke.");
       if(result.second_factor){setOtpNeeded(true);setMsg("");return;}
       if(result.password_change){setChallenge(result.challenge);setPw("");setOtp("");setOtpNeeded(false);setMsg("");return;}
       setChallenge("");setNewPassword("");setPw("");setOtp("");setOtpNeeded(false);
-      if(result.role==="stranka"){
-        localStorage.removeItem("tok");sessionStorage.setItem("portalToken",result.token);
-        window.location.assign("/?portal");return;
-      }
+      if(result.role==="stranka" || typeof result.token!=="string")throw new Error("Ta račun ni namenjen temu portalu.");
       localStorage.setItem("tok",result.token);setTok(result.token);setMsg("");
     } catch (error) {setMsg((error as Error).message);}
   };
@@ -524,7 +521,6 @@ export default function App() {
     <AccountSecurity token={tok} onToken={next=>{localStorage.setItem("tok",next);setTok(next);}} onClose={()=>setSecurity(false)}/>
   </main>;
 
-  if (!tok && !new URLSearchParams(location.search).has("login")) return <Landing />
   if (!tok) return (
     <div className="portal flex flex-col">
       <div className="flex-1 grid md:grid-cols-2">
@@ -541,8 +537,8 @@ export default function App() {
         </aside>
         <main className="flex items-center justify-center p-6">
           <form className="w-full max-w-md space-y-5 bg-white dark:bg-slate-900 sm:p-8 p-5 rounded-3xl border" onSubmit={event=>{event.preventDefault();void auth("login");}}>
-            <div className="flex items-center justify-between gap-3"><a href="/" className="inline-block"><Logo /></a><a href="/" className="text-sm underline">Na začetno stran</a></div>
-            <div><h1 className="text-2xl font-bold tracking-tight">Dobrodošli</h1><p className="text-sm text-slate-500 mt-1">Prijavite se v svoj delovni prostor.</p></div>
+            <div className="inline-block"><Logo /></div>
+            <div><h1 className="text-2xl font-bold tracking-tight">Portal za računovodje</h1><p className="text-sm text-slate-500 mt-1">Prijavite se v svoj delovni prostor.</p></div>
             {challenge ? <label className="block">Novo geslo (vsaj 10 znakov)
               <input className={inp} type="password" autoComplete="new-password" minLength={10} maxLength={256} required value={newPassword} onChange={e=>setNewPassword(e.target.value)}/>
             </label> : <div className="space-y-3">
@@ -560,7 +556,6 @@ export default function App() {
               <a className={btnS} href="/?recover">Pozabljeno geslo</a>
               {challenge&&<button type="button" className={btnS} onClick={()=>{setChallenge("");setNewPassword("");setMsg("");}}>Nazaj na prijavo</button>}
             </div>
-            <nav aria-label="Povezave" className="flex flex-wrap gap-3 border-t pt-4 text-sm text-teal-700"><a className="underline" href="/#cenik">Paketi</a><a className="underline" href="/?portal">Portal za stranke</a><a className="underline" href="/#faq">Pomoč</a></nav>
             <Support/>
           </form>
         </main>
@@ -746,7 +741,7 @@ export default function App() {
               <p className="font-semibold text-sm">Dodeljene stranke</p>
               {clients.map(c=><label key={c.id} className="flex gap-2 text-sm"><input type="checkbox" checked={employeeForm.clients.includes(c.id)} onChange={e=>setEmployeeForm({...employeeForm,clients:e.target.checked?[...employeeForm.clients,c.id]:employeeForm.clients.filter((x:number)=>x!==c.id)})}/>{c.name}</label>)}
             </>}
-            <button className={btnP} onClick={saveEmployee}>{employeeForm.role==="stranka"?"Shrani dostop stranke":"Shrani uporabnika"}</button>{employeeForm.role==="stranka"&&<a href="/?portal" target="_blank" rel="noopener noreferrer" className="text-sm underline block">Odpri ločen portal za stranke</a>}</div>{employees.filter(e=>(`${e.display_name||""} ${e.email}`.toLowerCase().includes(userSearch.trim().toLowerCase())) && (!userStatus || (userStatus==="recent"?e.recently_active:userStatus==="enabled"?e.active:!e.active))).map(e=><div key={e.id} className={`${card} p-4 flex justify-between items-center`}><div><b>{e.display_name || e.email}</b>{e.role==="stranka"&&e.requested_company&&<p className="text-sm text-slate-500">{e.clients.length ? "Prijavljeno podjetje" : "Čaka na povezavo"} · {e.requested_company}</p>}{e.display_name&&<p className="text-sm text-slate-500">{e.email}</p>}<p className="text-sm text-slate-500">{e.role} · {e.active?"Omogočen":"Deaktiviran"} · {e.shared_access?"Skupni dostop":"Omejen dostop"}</p><p className="text-sm font-medium">Naloženih računov: {list.filter(i=>i.user_id===e.id).length}</p><p className="text-sm mt-1"><span className={e.recently_active?"text-emerald-600 font-medium":"text-slate-500"}>{e.recently_active?"● Nedavno aktiven":"○ Ni nedavne aktivnosti"}</span></p><p className="text-xs text-slate-500">Zadnja prijava: {e.last_login?new Date(e.last_login).toLocaleString("sl-SI"):"Ni zabeležena"}</p><p className="text-xs text-slate-500">Zadnja aktivnost: {e.last_seen?new Date(e.last_seen).toLocaleString("sl-SI"):"Ni zabeležena"}</p>{nameEdit&&nameEdit.id===e.id&&<div className="mt-2 flex flex-wrap gap-2"><input className={inp} aria-label="Ime in priimek" maxLength={120} value={nameEdit.value} onChange={ev=>setNameEdit({id:e.id,value:ev.target.value})}/><button className={btnP} onClick={saveEmployeeName}>Shrani ime</button><button className={btnS} onClick={()=>setNameEdit(null)}>Prekliči</button></div>}</div><div className="flex flex-wrap gap-2"><button className={btnP} onClick={()=>showUserInvoices(e.id)}>Računi</button>{e.may_share&&e.active&&<button className={btnS} onClick={()=>changeSharedAccess([e.id],!e.shared_access)}>{e.shared_access?"Omeji dostop":"Omogoči skupni dostop"}</button>}<button className={btnS} onClick={()=>setNameEdit({id:e.id,value:e.display_name||""})}>Uredi ime</button>{e.id!==profile.id&&<button className={btnS} onClick={()=>{
+            <button className={btnP} onClick={saveEmployee}>{employeeForm.role==="stranka"?"Shrani dostop stranke":"Shrani uporabnika"}</button></div>{employees.filter(e=>(`${e.display_name||""} ${e.email}`.toLowerCase().includes(userSearch.trim().toLowerCase())) && (!userStatus || (userStatus==="recent"?e.recently_active:userStatus==="enabled"?e.active:!e.active))).map(e=><div key={e.id} className={`${card} p-4 flex justify-between items-center`}><div><b>{e.display_name || e.email}</b>{e.role==="stranka"&&e.requested_company&&<p className="text-sm text-slate-500">{e.clients.length ? "Prijavljeno podjetje" : "Čaka na povezavo"} · {e.requested_company}</p>}{e.display_name&&<p className="text-sm text-slate-500">{e.email}</p>}<p className="text-sm text-slate-500">{e.role} · {e.active?"Omogočen":"Deaktiviran"} · {e.shared_access?"Skupni dostop":"Omejen dostop"}</p><p className="text-sm font-medium">Naloženih računov: {list.filter(i=>i.user_id===e.id).length}</p><p className="text-sm mt-1"><span className={e.recently_active?"text-emerald-600 font-medium":"text-slate-500"}>{e.recently_active?"● Nedavno aktiven":"○ Ni nedavne aktivnosti"}</span></p><p className="text-xs text-slate-500">Zadnja prijava: {e.last_login?new Date(e.last_login).toLocaleString("sl-SI"):"Ni zabeležena"}</p><p className="text-xs text-slate-500">Zadnja aktivnost: {e.last_seen?new Date(e.last_seen).toLocaleString("sl-SI"):"Ni zabeležena"}</p>{nameEdit&&nameEdit.id===e.id&&<div className="mt-2 flex flex-wrap gap-2"><input className={inp} aria-label="Ime in priimek" maxLength={120} value={nameEdit.value} onChange={ev=>setNameEdit({id:e.id,value:ev.target.value})}/><button className={btnP} onClick={saveEmployeeName}>Shrani ime</button><button className={btnS} onClick={()=>setNameEdit(null)}>Prekliči</button></div>}</div><div className="flex flex-wrap gap-2"><button className={btnP} onClick={()=>showUserInvoices(e.id)}>Računi</button>{e.may_share&&e.active&&<button className={btnS} onClick={()=>changeSharedAccess([e.id],!e.shared_access)}>{e.shared_access?"Omeji dostop":"Omogoči skupni dostop"}</button>}<button className={btnS} onClick={()=>setNameEdit({id:e.id,value:e.display_name||""})}>Uredi ime</button>{e.id!==profile.id&&<button className={btnS} onClick={()=>{
               setEmployeeForm({...e,password:""});
               requestAnimationFrame(()=>document.getElementById("account-editor")?.scrollIntoView({block:"start"}));
             }}>{e.role==="stranka"?"Uredi dostop stranke":"Uredi"}</button>}</div></div>)}</section>}
@@ -1055,3 +1050,4 @@ export default function App() {
       <Footer />
     </div>);
 }
+

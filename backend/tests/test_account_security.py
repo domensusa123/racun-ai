@@ -37,20 +37,27 @@ if __name__ == "__main__":
      scan=main.User(email=scanmail,pw=main.hpw(password),role="racunovodja",shared_access=True)
      pending=main.User(email=clientmail,pw=main.hpw(password),role="stranka",password_change=True)
      s.add_all([admin,scan,pending]);s.flush(); pid=pending.id;s.commit()
-    ah=auth(check(login(adminmail,password)))
-    sh=auth(check(login(scanmail,password)))
+    check(login(adminmail,password,portal="client"),401)
+    check(login(clientmail,password,portal="staff"),401)
+    ah=auth(check(login(adminmail,password,portal="staff")))
+    sh=auth(check(login(scanmail,password,portal="staff")))
     assert not check(api.get("/api/me",headers=sh))["shared_access"]
     for path in ("employees","minimax/status","invoices-csv","dashboard","audit"):
      check(api.get("/api/"+path,headers=sh),403)
     check(api.get("/api/workspace",headers=sh))
     check(api.post("/api/invoices/export-batch",headers=sh,json={"ids":[1]}),403)
     check(api.post("/api/invoices",headers=sh,files={"files":("test.pdf",b"%PDF-1.4")},data={"defer_ocr":"true"}))
-    tmp=check(login(clientmail,password))
+    tmp=check(login(clientmail,password,portal="client"))
     assert tmp["password_change"] and "token" not in tmp
     check(api.get("/api/portal",headers={"Authorization":"Bearer "+tmp["challenge"]}),401)
     newpassword="test-password-replaced"
-    payload={"challenge":tmp["challenge"],"password":newpassword}
+    payload={"challenge":tmp["challenge"],"password":newpassword,"portal":"client"}
+    check(api.post("/api/auth/change-initial-password",json={**payload,"portal":"staff"}),401)
     ch=auth(check(api.post("/api/auth/change-initial-password",json=payload)))
+    check(api.get("/api/me",headers=ch),403)
+    check(api.get("/api/portal",headers=sh),403)
+    # The portal checks make extra login attempts; begin the 2FA phase in a fresh rate-limit window.
+    main._attempts.clear()
     check(api.post("/api/auth/change-initial-password",json=payload),401)
     os.environ["REQUIRE_ADMIN_2FA"]="1"
     check(api.get("/api/workspace",headers=ah),428)

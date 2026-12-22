@@ -94,8 +94,8 @@ export default function ClientPortal() {
   const login=()=>void action(async()=>{
     const result=await request(loginChallenge?"/auth/change-initial-password":"/auth/login","",{
       method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify(loginChallenge?{challenge:loginChallenge,password:newPassword}:
-        {email:loginEmail,password:loginPassword,second_factor:loginOtp}),
+      body:JSON.stringify(loginChallenge?{challenge:loginChallenge,password:newPassword,portal:"client"}:
+        {email:loginEmail,password:loginPassword,second_factor:loginOtp,portal:"client"}),
     });
     if(result.second_factor){setOtpNeeded(true);return;}
     if(result.password_change){
@@ -103,7 +103,7 @@ export default function ClientPortal() {
     }
     resetLogin();
     if(result.role!=="stranka" || typeof result.token!=="string")
-      throw Error("Ta račun ni namenjen portalu za stranke. Uporabite prijavo za računovodje.");
+      throw Error("Ta račun ni namenjen temu portalu.");
     sessionStorage.setItem("portalToken",result.token);setToken(result.token);setMessage("");
   });
 
@@ -152,7 +152,7 @@ export default function ClientPortal() {
 
   if(!token)return <main className="portal grid place-items-center px-5">
     <section className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl border p-7 sm:p-10 space-y-6">
-      <a href="/"><Wordmark/></a>
+      <div className="dark:[&>strong]:text-white dark:[&>strong>span]:text-teal-300"><Wordmark/></div>
       <h1 className="text-4xl font-bold tracking-tight">Portal za stranke</h1>
       <p className="text-slate-600 dark:text-slate-300">Oddajte dokumente, spremljajte obdelavo in pišite računovodji.</p>
       {message&&<p role="status">{message}</p>}
@@ -182,7 +182,7 @@ export default function ClientPortal() {
           <button type="submit" className={button} disabled={busy}>{busy?"Prijavljam …":loginChallenge?"Spremeni geslo in nadaljuj":"Prijava"}</button>
           {loginChallenge?<button type="button" className={btnS} disabled={busy} onClick={()=>{resetLogin();setMessage("");}}>Nazaj na prijavo</button>:<button type="button" className={btnS} disabled={busy} onClick={()=>{resetLogin();setRegister(true);setMessage("");}}>Registracija stranke</button>}
         </div>
-        <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm"><a className="underline" href="/?recover">Pozabljeno geslo</a><a className="underline" href="/?login">Prijava za računovodje</a></div>
+        <div className="text-sm"><a className="underline" href="/?portal&amp;recover">Pozabljeno geslo</a></div>
       </form>}
       <Support/>
     </section>
@@ -291,3 +291,4 @@ export default function ClientPortal() {
     </main>
   </div>;
 }
+

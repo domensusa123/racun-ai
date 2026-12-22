@@ -57,15 +57,16 @@ with main.SessionLocal() as s:
     assert len(main.allowed_ids(s,old))==1
     assert ok(api.get("/api/portal",headers=headers(old)))["company"]=="Stara stranka"
 
-def create_client(email):
+def create_client(email,tax):
     with main.SessionLocal() as s:
         code=main.verification.issue(s,email,"client")
-    result=ok(api.post("/api/auth/register-client",json={"email":email,
+    result=ok(api.post("/api/auth/register-client",json={"email":email,"display_name":"Testna Stranka","tax":tax,
         "company":"Isti naziv d.o.o.","password":"test-password-123","verification":code}),201)
     return {"Authorization":"Bearer "+result["token"]}
 
-a=create_client("client-one@example.test")
-b=create_client("client-two@example.test")
+other_tax=next(str(13456780+n) for n in range(10) if main.davcna_ok(str(13456780+n)))
+a=create_client("client-one@example.test","12345679")
+b=create_client("client-two@example.test",other_tax)
 first=ok(api.get("/api/portal",headers=a));second=ok(api.get("/api/portal",headers=b))
 assert first["company"]==second["company"]=="Isti naziv d.o.o."
 assert first["company_id"]!=second["company_id"]

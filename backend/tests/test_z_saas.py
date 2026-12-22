@@ -326,5 +326,72 @@ class SaaS(unittest.TestCase):
         payload=dict(email=email,password="synthetic-code-1",company="Alias")
         self.api.post("/api/auth/code",json=dict(email=email,purpose="trial"))
         payload["verification"]=send.call_args.args[2]
-        self.assertEqual(self.api.post("/api/auth/register-client",json=payload).status_code,400)
+        self.assertEqual(self.api.post("/api/auth/register-client",json={**payload,"display_name":"Testna Stranka","tax":"12345679"}).status_code,400)
         self.assertEqual(self.api.post("/api/auth/trial",json=payload).status_code,409)
+
+    def register_portal(self,email,tax,name="Nova Stranka",company="Novo podjetje",verification=None):
+        if verification is None:
+            with main.SessionLocal() as s:
+                verification=main.verification.issue(s,email,"client")
+        return self.api.post("/api/auth/register-client",json=dict(
+            email=email,password="synthetic-code-1",company=company,
+            display_name=name,tax=tax,verification=verification))
+
+    def test_portal_matches_existing_company_only_with_verified_contact_and_tax(self):
+        with main.SessionLocal() as s:
+            company=main.ClientCompany(org_id=1,name="Pravo podjetje",tax="12345679",
+                contact=" OFFICE-CLIENT@example.test ",minimax_org="123")
+            s.add(company);s.flush();cid=company.id
+            s.commit()
+        bad=self.register_portal("wrong-contact@example.test","12345679",company="Pravo podjetje")
+        self.assertEqual(bad.status_code,409,bad.text)
+        good=self.register_portal("office-client@example.test","SI 12345679",
+                                  name="  Testna   Oseba ",company="Pravo podjetje d.o.o.")
+        self.assertEqual(good.status_code,201,good.text)
+        h={"Authorization":"Bearer "+good.json()["token"]}
+        snapshot=self.api.get("/api/portal",headers=h)
+        self.assertEqual(snapshot.status_code,200,snapshot.text)
+        self.assertEqual(snapshot.json()["company_id"],cid)
+        self.assertEqual(snapshot.json()["company"],"Pravo podjetje")
+        with main.SessionLocal() as s:
+            user=s.query(main.User).filter_by(email="office-client@example.test").one()
+            self.assertEqual(user.display_name,"Testna Oseba")
+            self.assertEqual(user.requested_tax,"12345679")
+            self.assertEqual(main.allowed_ids(s,user),[cid])
+            self.assertEqual(s.query(main.ClientCompany).filter_by(org_id=1,tax="12345679").count(),1)
+            self.assertIsNone(s.query(main.User).filter_by(email="wrong-contact@example.test").first())
+            self.assertEqual(s.get(main.ClientCompany,cid).minimax_org,"123")
+        result=self.api.post("/api/portal/upload",headers=h,
+            files={"files":("onboard.pdf",b"%PDF-1.4\n","application/pdf")})
+        self.assertEqual(result.status_code,200,result.text)
+        with main.SessionLocal() as s:
+            invoice=s.get(main.Invoice,result.json()[0]["id"])
+            self.assertEqual(invoice.client_id,cid)
+
+    def test_portal_new_company_is_isolated_and_does_not_reserve_tax(self):
+        tax=next(str(13456780+n) for n in range(10) if main.davcna_ok(str(13456780+n)))
+        with main.SessionLocal() as s:
+            other=main.Organization(name="Drugo računovodstvo")
+            s.add(other);s.flush()
+            c=main.ClientCompany(org_id=other.id,name="Tuje podjetje",tax=tax,
+                contact="new-portal@example.test",minimax_org="987")
+            s.add(c);s.flush();other_cid=c.id;s.commit()
+        response=self.register_portal("new-portal@example.test",tax)
+        self.assertEqual(response.status_code,201,response.text)
+        h={"Authorization":"Bearer "+response.json()["token"]}
+        a=self.api.get("/api/portal",headers=h).json()
+        self.assertNotEqual(a["company_id"],other_cid)
+        self.assertFalse(a["connected"])
+        self.assertFalse(a.get("setup_required",False))
+        with main.SessionLocal() as s:
+            user=s.query(main.User).filter_by(email="new-portal@example.test").one()
+            company=s.get(main.ClientCompany,a["company_id"])
+            self.assertEqual(company.org_id,1)
+            self.assertEqual(company.tax,f"PORTAL-{user.id}")
+            self.assertEqual(user.requested_tax,tax)
+            self.assertFalse(company.minimax_org)
+        self.assertEqual(self.api.post("/api/portal/company",headers=h,json={"company":"Tuje podjetje"}).status_code,409)
+
+    def test_portal_requires_valid_tax_and_email_verification(self):
+        self.assertEqual(self.register_portal("invalid-tax@example.test","12345678").status_code,400)
+        self.assertEqual(self.register_portal("unverified@example.test","12345679",verification="0000000000").status_code,400)

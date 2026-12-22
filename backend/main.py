@@ -58,6 +58,7 @@ class User(tenancy.Scoped, Base):
     pw = Column(String)
     display_name = Column(String(120), default="", nullable=False)
     requested_company = Column(String(200), default="", nullable=False)
+    requested_tax = Column(String(8), default="", nullable=False)
     portal_removed = Column(Boolean, default=False, nullable=False)
     role = Column(String, default="racunovodja")
     active = Column(Boolean, default=True)
@@ -194,6 +195,22 @@ def provision_portal(s,user):
     return company
 
 
+def link_verified_portal(s, user):
+    """Only a newly verified mailbox matching the office's existing contact may
+    claim a real company. A self-reported tax number alone is never authorization."""
+    company = s.query(ClientCompany).filter_by(org_id=user.org_id, tax=user.requested_tax).with_for_update().first()
+    if company is None:
+        # Keep the unverified tax separately: a signup cannot reserve someone
+        # else's official tax identity or inherit their Minimax mapping.
+        return provision_portal(s,user)
+    if (company.contact or "").strip().lower() != user.email:
+        raise HTTPException(409, "Samodejna povezava ni mogoča. Uporabite e-naslov, ki ga ima računovodstvo v evidenci, ali se obrnite nanj.")
+    s.add(Assignment(org_id=user.org_id,user_id=user.id,client_id=company.id))
+    s.add(Audit(org_id=user.org_id,user_id=user.id,client_id=company.id,
+                action="portal_povezan_s_podjetjem",details={}))
+    return company
+
+
 class Branding(tenancy.Scoped, Base):
     __tablename__="branding"
     org_id=Column(Integer,ForeignKey("organizations.id"),primary_key=True)
@@ -204,7 +221,7 @@ def migrate():
     # Additive, backwards-compatible migration. No existing records are removed.
     additions = {"users": {"password_change": "BOOLEAN DEFAULT FALSE NOT NULL",
                            "portal_removed": "BOOLEAN DEFAULT FALSE NOT NULL", "totp_secret": "TEXT", "totp_counter": "INTEGER DEFAULT -1 NOT NULL",
-                           "recovery_hashes": "JSON", "requested_company": "VARCHAR(200) DEFAULT '' NOT NULL", "display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
+                           "recovery_hashes": "JSON", "requested_company": "VARCHAR(200) DEFAULT '' NOT NULL", "requested_tax": "VARCHAR(8) DEFAULT '' NOT NULL", "display_name": "VARCHAR(120) DEFAULT '' NOT NULL", "role": "VARCHAR DEFAULT 'racunovodja' NOT NULL", "active": "BOOLEAN DEFAULT TRUE NOT NULL", "session_version": "INTEGER DEFAULT 0 NOT NULL", "last_login": "TIMESTAMP", "last_seen": "TIMESTAMP", "shared_access": "BOOLEAN DEFAULT FALSE NOT NULL"},
                  "invoices": {"client_id": "INTEGER REFERENCES clients(id)", "revision": "INTEGER DEFAULT 0 NOT NULL", "ocr_job":"INTEGER DEFAULT 0 NOT NULL","ocr_lease": "TIMESTAMP"}}
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql": conn.execute(text("SELECT pg_advisory_xact_lock(910582)"))
@@ -441,24 +458,39 @@ class VerifiedClient(ClientRegistration):
     verification:str=Field(pattern="^[0-9]{10}$")
 
 
+class PortalRegistration(VerifiedClient):
+    display_name: str = Field(min_length=1,max_length=120)
+    tax: str = Field(min_length=1,max_length=40)
+
+
 @app.post("/api/auth/register-client", status_code=201)
-def register_client(b: VerifiedClient, request: Request, s=Depends(db)):
+def register_client(b: PortalRegistration, request: Request, s=Depends(db)):
     throttle(request)
     email = b.email.strip().lower()
     company = " ".join(b.company.split())
-    if not company or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-        raise HTTPException(400, "Vpiši veljaven e-naslov in naziv podjetja.")
+    name = clean_display_name(b.display_name)
+    tax = tax_number(b.tax)
+    if not company or not name or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(400, "Vpiši ime in priimek, veljaven e-naslov in naziv podjetja.")
+    if not davcna_ok(tax):
+        raise HTTPException(400, "Vpiši veljavno slovensko davčno številko.")
     conflict = "Registracija s tem e-naslovom ni mogoča."
     if email in (PRIMARY_ADMIN_EMAIL,os.getenv("ADMIN_EMAIL", "").strip().lower()) or email in OFFICE_ACCOUNTANTS:
         raise HTTPException(409, conflict)
     verification.limit(s,"guess:"+email,6,900)
     verification.consume(s,email,"client",b.verification)
-    user = User(email=email, pw=hpw(b.password), role="stranka", requested_company=company,
+    # This public portal belongs to the existing accounting office only.
+    # Limit lookup and writes to that office even if another SaaS tenant has
+    # the same tax number or contact.
+    tenancy.set_scope(s,1)
+    write_lock(s)
+    user = User(email=email, pw=hpw(b.password), role="stranka", org_id=1,
+                requested_company=company, requested_tax=tax, display_name=name,
                 last_login=datetime.utcnow(), last_seen=datetime.utcnow())
     s.add(user)
     try:
         s.flush()
-        provision_portal(s,user)
+        link_verified_portal(s,user)
         s.commit()
     except IntegrityError:
         s.rollback()
@@ -1847,7 +1879,7 @@ class EmployeeIn(BaseModel):
 @app.get("/api/employees")
 def employees(u=Depends(me),s=Depends(db)):
     require(u)
-    return [{"id":x.id,"email":x.email,"display_name":x.display_name,"requested_company":x.requested_company,"role":x.role,"active":x.active,"shared_access":shared(x),"may_share":may_share(x),"last_login":x.last_login.isoformat()+"Z" if x.last_login else None,"last_seen":x.last_seen.isoformat()+"Z" if x.last_seen else None,"recently_active":bool(x.active and x.last_seen and datetime.utcnow()-x.last_seen < timedelta(minutes=2)),"clients":allowed_ids(s,x)} for x in s.query(User).filter(User.portal_removed==False).order_by(User.email)]
+    return [{"id":x.id,"email":x.email,"display_name":x.display_name,"requested_company":x.requested_company,"requested_tax":x.requested_tax,"role":x.role,"active":x.active,"shared_access":shared(x),"may_share":may_share(x),"last_login":x.last_login.isoformat()+"Z" if x.last_login else None,"last_seen":x.last_seen.isoformat()+"Z" if x.last_seen else None,"recently_active":bool(x.active and x.last_seen and datetime.utcnow()-x.last_seen < timedelta(minutes=2)),"clients":allowed_ids(s,x)} for x in s.query(User).filter(User.portal_removed==False).order_by(User.email)]
 
 
 def save_employee(b,s,u,target=None,*,commit=True):

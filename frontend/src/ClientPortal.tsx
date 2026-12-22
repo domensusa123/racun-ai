@@ -157,13 +157,16 @@ export default function ClientPortal() {
       <p className="text-slate-600 dark:text-slate-300">Oddajte dokumente, spremljajte obdelavo in pišite računovodji.</p>
       {message&&<p role="status">{message}</p>}
       {register?<form className="space-y-3" onSubmit={event=>{
-        event.preventDefault();const body=Object.fromEntries(new FormData(event.currentTarget));
+        event.preventDefault();if(busy)return;const body=Object.fromEntries(new FormData(event.currentTarget));
         void action(async()=>{
           const result=await request("/auth/register-client","",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
           sessionStorage.setItem("portalToken",result.token);setToken(result.token);setRegister(false);setMessage("Registracija je zaključena. Mapa podjetja je pripravljena.");
         });
       }}>
-        <label className="block text-sm">Naziv podjetja<input className={field} name="company" required maxLength={200}/></label>
+        <label className="block text-sm">Ime in priimek<input className={field} name="display_name" autoComplete="name" required maxLength={120}/></label>
+        <label className="block text-sm">Naziv podjetja<input className={field} name="company" autoComplete="organization" required maxLength={200}/></label>
+        <label className="block text-sm">Davčna številka podjetja<input className={field} name="tax" required maxLength={40} placeholder="8-mestna davčna številka"/></label>
+        <p className="text-sm text-slate-500">Uporabite e-naslov, ki ga ima vaše računovodstvo v evidenci. Po potrditvi e-naslova se mapa podjetja pripravi samodejno.</p>
         <label className="block text-sm">E-naslov<input className={field} name="email" type="email" required maxLength={254}/></label>
         <label className="block text-sm">Geslo (vsaj 10 znakov)<input className={field} name="password" type="password" autoComplete="new-password" required minLength={10} maxLength={256}/></label>
         <Code purpose="client"/>

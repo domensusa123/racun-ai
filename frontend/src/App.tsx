@@ -712,7 +712,8 @@ export default function App() {
             const assigned=clients.find(client=>client.id===account.clients[0]);
             return <div key={account.id} className="flex flex-wrap justify-between gap-2 border-t pt-2">
               <div><p className="font-medium">{assigned?.name || account.requested_company || account.email}</p>
-                <p className="text-sm text-slate-500">{account.email} · {account.active?(assigned?"Aktiven portal":"Manjka naziv podjetja"):"Dostop izklopljen"}</p></div>
+                <p className="text-sm text-slate-500">{account.display_name&&account.display_name+" · "}{account.email} · {account.active?(assigned?"Aktiven portal":"Manjka naziv podjetja"):"Dostop izklopljen"}</p>
+                {account.requested_tax&&!assigned?.tax&&<p className="text-sm text-amber-700">Vnesena davčna št.: {account.requested_tax} (še ni preverjena)</p>}</div>
               <div className="flex flex-wrap gap-2"><button className={btnS} onClick={()=>editPortalAccount(account)}>Uredi dostop</button><button className={btnS+" text-red-700"} onClick={()=>removePortalAccount(account)}>Odstrani iz portala</button></div>
             </div>;
           })}

@@ -1,4 +1,5 @@
 import {submitDocumentDownload} from "./download"
+import {LoginError,loginFormError,postAuth} from "./LoginFeedback"
 import {Work} from "./Work"
 import {Camera} from "./Camera"
 import {Inbox,Support,PlanCatalog} from "./SaaS"
@@ -91,12 +92,15 @@ export default function ClientPortal() {
     setLoginPassword("");setLoginOtp("");setOtpNeeded(false);setLoginChallenge("");setNewPassword("");
   };
 
-  const login=()=>void action(async()=>{
-    const result=await request(loginChallenge?"/auth/change-initial-password":"/auth/login","",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify(loginChallenge?{challenge:loginChallenge,password:newPassword,portal:"client"}:
-        {email:loginEmail,password:loginPassword,second_factor:loginOtp,portal:"client"}),
-    });
+  const login=(form:HTMLFormElement)=>{
+    const invalid=loginFormError(form);
+    if(invalid){setMessage(invalid);return;}
+    const fields=new FormData(form);
+    if(!loginChallenge){setLoginEmail(String(fields.get("email")||"").trim());setLoginPassword(String(fields.get("password")||""));}
+    void action(async()=>{
+    const result=await postAuth(loginChallenge?"change-initial-password":"login",
+      loginChallenge?{challenge:loginChallenge,password:String(fields.get("newPassword")||""),portal:"client"}:
+        {email:String(fields.get("email")||"").trim(),password:String(fields.get("password")||""),second_factor:String(fields.get("second_factor")||""),portal:"client"});
     if(result.second_factor){setOtpNeeded(true);return;}
     if(result.password_change){
       setLoginChallenge(result.challenge);setLoginPassword("");setLoginOtp("");setOtpNeeded(false);return;
@@ -105,7 +109,8 @@ export default function ClientPortal() {
     if(result.role!=="stranka" || typeof result.token!=="string")
       throw Error("Ta račun ni namenjen temu portalu.");
     sessionStorage.setItem("portalToken",result.token);setToken(result.token);setMessage("");
-  });
+    });
+  };
 
   const downloadDocuments=(ids:number[],single:boolean)=>void action(async()=>{
     setDownloadTicket("");
@@ -155,7 +160,7 @@ export default function ClientPortal() {
       <div className="dark:[&>strong]:text-white dark:[&>strong>span]:text-teal-300"><Wordmark/></div>
       <h1 className="text-4xl font-bold tracking-tight">Portal za stranke</h1>
       <p className="text-slate-600 dark:text-slate-300">Oddajte dokumente, spremljajte obdelavo in pišite računovodji.</p>
-      {message&&<p role="status">{message}</p>}
+      {register&&message&&<p role="alert" className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-red-900 dark:border-red-500/60 dark:bg-red-950 dark:text-red-100">{message}</p>}
       {register?<form className="space-y-3" onSubmit={event=>{
         event.preventDefault();if(busy)return;const body=Object.fromEntries(new FormData(event.currentTarget));
         void action(async()=>{
@@ -171,13 +176,14 @@ export default function ClientPortal() {
         <label className="block text-sm">Geslo (vsaj 10 znakov)<input className={field} name="password" type="password" autoComplete="new-password" required minLength={10} maxLength={256}/></label>
         <Code purpose="client"/>
         <button className={button} disabled={busy}>Ustvari račun</button><button type="button" className={btnS} onClick={()=>setRegister(false)}>Nazaj</button>
-      </form>:<form className="space-y-4" onSubmit={event=>{event.preventDefault();if(!busy)login();}}>
+      </form>:<form noValidate aria-describedby={message?"login-error":undefined} aria-busy={busy} className="space-y-4" onSubmit={event=>{event.preventDefault();if(!busy)login(event.currentTarget);}}>
         <h2 className="text-xl font-bold">Prijava za stranke</h2>
-        {loginChallenge?<label className="block text-sm">Novo geslo (vsaj 10 znakov)<input className={field} type="password" autoComplete="new-password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} minLength={10} maxLength={256} required/></label>:<>
-          <label className="block text-sm">E-naslov<input className={field} type="email" autoComplete="username" value={loginEmail} onChange={e=>{setLoginEmail(e.target.value);setOtpNeeded(false);setLoginOtp("");}} maxLength={254} required/></label>
-          <label className="block text-sm">Geslo<input className={field} type="password" autoComplete="current-password" value={loginPassword} onChange={e=>setLoginPassword(e.target.value)} maxLength={256} required/></label>
-          {otpNeeded&&<label className="block text-sm">Varnostna ali obnovitvena koda<input className={field} autoComplete="one-time-code" value={loginOtp} onChange={e=>setLoginOtp(e.target.value)} maxLength={40} required/></label>}
+        {loginChallenge?<label className="block text-sm">Novo geslo (vsaj 10 znakov)<input className={field} name="newPassword" type="password" autoComplete="new-password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} minLength={10} maxLength={256} required/></label>:<>
+          <label className="block text-sm">E-naslov<input className={field} name="email" type="email" autoComplete="username" value={loginEmail} onChange={e=>{setLoginEmail(e.target.value);setOtpNeeded(false);setLoginOtp("");}} maxLength={254} required/></label>
+          <label className="block text-sm">Geslo<input className={field} name="password" type="password" autoComplete="current-password" value={loginPassword} onChange={e=>setLoginPassword(e.target.value)} maxLength={256} required/></label>
+          {otpNeeded&&<label className="block text-sm">Varnostna ali obnovitvena koda<input className={field} name="second_factor" autoComplete="one-time-code" value={loginOtp} onChange={e=>setLoginOtp(e.target.value)} maxLength={40} required/></label>}
         </>}
+        <LoginError message={message}/>
         <div className="flex flex-wrap gap-2">
           <button type="submit" className={button} disabled={busy}>{busy?"Prijavljam …":loginChallenge?"Spremeni geslo in nadaljuj":"Prijava"}</button>
           {loginChallenge?<button type="button" className={btnS} disabled={busy} onClick={()=>{resetLogin();setMessage("");}}>Nazaj na prijavo</button>:<button type="button" className={btnS} disabled={busy} onClick={()=>{resetLogin();setRegister(true);setMessage("");}}>Registracija stranke</button>}

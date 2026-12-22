@@ -1,4 +1,5 @@
 import {submitDocumentDownload} from "./download"
+import {LoginError,loginFormError,postAuth} from "./LoginFeedback"
 import {Work} from "./Work"
 import {Inbox,PlanInquiries,SubscriptionSettings,Support} from "./SaaS"
 import AccountSecurity from "./AccountSecurity";
@@ -76,7 +77,7 @@ const Banner = ({ msg, onClose }: { msg: string; onClose: () => void }) => {
     <div className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${ok ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200" : "border-red-200 bg-red-50 text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"}`}>
       <Ico n={ok ? "check" : "alert"} c="w-5 h-5 mt-0.5 shrink-0" />
       <div className="flex-1 whitespace-pre-line">{ok ? msg.slice(1).trim() : msg}</div>
-      <button onClick={onClose} aria-label="Zapri" className="opacity-60 hover:opacity-100"><Ico n="x" c="w-4 h-4" /></button>
+      <button type="button" onClick={onClose} aria-label="Zapri" className="opacity-60 hover:opacity-100"><Ico n="x" c="w-4 h-4" /></button>
     </div>);
 };
 
@@ -171,6 +172,7 @@ export default function App() {
   const batchGeneration = useRef(0);
   const processing = useRef(false);
   const [em, setEm] = useState(""); const [pw, setPw] = useState(""); const [code, setCode] = useState("");
+  const [authBusy,setAuthBusy] = useState(false);
   const [prev, setPrev] = useState<any>(null);
   const [choice, setChoice] = useState<{ create: boolean; id: number | null }>({ create: false, id: null });
   const [dash, setDash] = useState<any>(null);
@@ -370,19 +372,26 @@ export default function App() {
     return()=>{active=false;};
   },[tok,sel?.id,sel?.revision,sel?.client_id,dirty]);
 
-  const auth = async (kind: "login" | "register") => {
+  const auth = async (kind: "login" | "register", form:HTMLFormElement) => {
+    if(authBusy)return;
+    const invalid=loginFormError(form);
+    if(invalid){setMsg(invalid);return;}
+    const fields=new FormData(form);
+    if(!challenge){setEm(String(fields.get("email")||"").trim());setPw(String(fields.get("password")||""));}
+    setAuthBusy(true);setMsg("");
     try {
       const endpoint=challenge?"change-initial-password":kind;
-      const body=challenge?{challenge,password:newPassword,portal:"staff"}:{email:em,password:pw,code,second_factor:otp,portal:"staff"};
-      const response=await fetch(`/api/auth/${endpoint}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-      const result=await response.json();
-      if(!response.ok)throw new Error(typeof result.detail==="string"?result.detail:"Preveri vnesene podatke.");
+      const body=challenge?{challenge,password:String(fields.get("newPassword")||""),portal:"staff"}:{
+        email:String(fields.get("email")||"").trim(),password:String(fields.get("password")||""),code,second_factor:String(fields.get("second_factor")||""),portal:"staff"
+      };
+      const result=await postAuth(endpoint,body);
       if(result.second_factor){setOtpNeeded(true);setMsg("");return;}
       if(result.password_change){setChallenge(result.challenge);setPw("");setOtp("");setOtpNeeded(false);setMsg("");return;}
       setChallenge("");setNewPassword("");setPw("");setOtp("");setOtpNeeded(false);
       if(result.role==="stranka" || typeof result.token!=="string")throw new Error("Ta račun ni namenjen temu portalu.");
       localStorage.setItem("tok",result.token);setTok(result.token);setMsg("");
     } catch (error) {setMsg((error as Error).message);}
+    finally {setAuthBusy(false);}
   };
   const processBatch = async (items: UploadItem[], indexes: number[]) => {
     if (processing.current || !canEdit) return;
@@ -536,25 +545,25 @@ export default function App() {
           <p className="text-xs text-slate-300">Program je v lasti družbe Računovodski servis Domen © 2026</p>
         </aside>
         <main className="flex items-center justify-center p-6">
-          <form className="w-full max-w-md space-y-5 bg-white dark:bg-slate-900 sm:p-8 p-5 rounded-3xl border" onSubmit={event=>{event.preventDefault();void auth("login");}}>
+          <form noValidate aria-describedby={msg?"login-error":undefined} aria-busy={authBusy} className="w-full max-w-md space-y-5 bg-white dark:bg-slate-900 sm:p-8 p-5 rounded-3xl border" onSubmit={event=>{event.preventDefault();void auth("login",event.currentTarget);}}>
             <div className="inline-block"><Logo /></div>
             <div><h1 className="text-2xl font-bold tracking-tight">Portal za računovodje</h1><p className="text-sm text-slate-500 mt-1">Prijavite se v svoj delovni prostor.</p></div>
             {challenge ? <label className="block">Novo geslo (vsaj 10 znakov)
-              <input className={inp} type="password" autoComplete="new-password" minLength={10} maxLength={256} required value={newPassword} onChange={e=>setNewPassword(e.target.value)}/>
+              <input className={inp} name="newPassword" type="password" autoComplete="new-password" minLength={10} maxLength={256} required value={newPassword} onChange={e=>setNewPassword(e.target.value)}/>
             </label> : <div className="space-y-3">
-              <label className="block">E-naslov<input className={inp} type="email" autoComplete="username" required value={em} onChange={e=>{setEm(e.target.value);setOtpNeeded(false);setOtp("");}}/></label>
-              <label className="block">Geslo<input className={inp} type="password" autoComplete="current-password" required value={pw} onChange={e=>setPw(e.target.value)}/></label>
-              {otpNeeded ? <label className="block">Koda iz avtentikatorja ali obnovitvena koda<input className={inp} autoComplete="one-time-code" maxLength={40} required value={otp} onChange={e=>setOtp(e.target.value)}/></label>
+              <label className="block">E-naslov<input className={inp} name="email" type="email" autoComplete="username" required value={em} onChange={e=>{setEm(e.target.value);setOtpNeeded(false);setOtp("");}}/></label>
+              <label className="block">Geslo<input className={inp} name="password" type="password" autoComplete="current-password" required value={pw} onChange={e=>setPw(e.target.value)}/></label>
+              {otpNeeded ? <label className="block">Koda iz avtentikatorja ali obnovitvena koda<input className={inp} name="second_factor" autoComplete="one-time-code" maxLength={40} required value={otp} onChange={e=>setOtp(e.target.value)}/></label>
                 : <details><summary className="cursor-pointer text-sm">Registracija s povabilom</summary>
                   <label className="block">Koda za registracijo<input className={inp} value={code} onChange={e=>setCode(e.target.value)}/></label>
-                  <button type="button" className={btnS} disabled={!code||!pw||!em} onClick={()=>auth("register")}>Registracija</button>
+                  <button type="button" className={btnS} disabled={authBusy||!code||!pw||!em} onClick={e=>{if(e.currentTarget.form)void auth("register",e.currentTarget.form);}}>Registracija</button>
                 </details>}
             </div>}
-            {msg && <Banner msg={msg} onClose={() => setMsg("")} />}
+            <LoginError message={msg}/>
             <div className="flex flex-wrap gap-2">
-              <button type="submit" className={btnP}>{challenge?"Spremeni geslo in nadaljuj":"Prijava"}</button>
+              <button type="submit" className={btnP} disabled={authBusy}>{authBusy?"Prijavljam …":challenge?"Spremeni geslo in nadaljuj":"Prijava"}</button>
               <a className={btnS} href="/?recover">Pozabljeno geslo</a>
-              {challenge&&<button type="button" className={btnS} onClick={()=>{setChallenge("");setNewPassword("");setMsg("");}}>Nazaj na prijavo</button>}
+              {challenge&&<button type="button" className={btnS} disabled={authBusy} onClick={()=>{setChallenge("");setNewPassword("");setMsg("");}}>Nazaj na prijavo</button>}
             </div>
             <Support/>
           </form>

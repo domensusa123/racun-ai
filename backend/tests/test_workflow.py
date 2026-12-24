@@ -200,6 +200,112 @@ class Workflow(unittest.TestCase):
             assigned=self.c.post(f"/api/invoices/{iid}/assign",headers=self.a,json={"client_id":cid,"revision":current["revision"]})
             self.assertEqual(assigned.status_code,200,assigned.text)
 
+    def test_z_parallel_ocr(self):
+        from copy import deepcopy
+        from threading import Barrier, Lock
+        from time import monotonic, sleep
+        from types import SimpleNamespace
+        import base64, json
+
+        originals = [b"%PDF-parallel-ocr-a", b"%PDF-parallel-ocr-b"]
+        expected = {}
+        for n, original in enumerate(originals):
+            d = deepcopy(D)
+            d.update(vrsta_dokumenta="racun",stevilka_racuna=f"PARALLEL-{n}",
+                     ocr_polja={"datum_zapadlosti":{"zaupanje":"nizko","stran":2,"izvor":"Rok placila"}})
+            expected[original] = d
+        files = [("files",(f"parallel-{n}.pdf",original,"application/pdf"))
+                 for n,original in enumerate(originals)]
+        before = self.c.get("/api/subscription",headers=self.a).json()["used"]
+        r = self.c.post("/api/invoices",headers=self.a,data={"client_id":self.cid,"defer_ocr":"true"},files=files)
+        self.assertEqual(r.status_code,200,r.text)
+        rows = r.json()
+        self.assertTrue(all(row["status"]=="ocr_caka" for row in rows),rows)
+        barrier,lock,requests = Barrier(2),Lock(),[]
+
+        def complete(**kwargs):
+            block = kwargs["messages"][0]["content"][0]
+            original = base64.b64decode(block["source"]["data"])
+            with lock:
+                requests.append((original,kwargs["model"],kwargs["max_tokens"],
+                                 kwargs["messages"][0]["content"][1]["text"]))
+            # Both calls must be in flight at once: the old single worker
+            # could never pass this barrier. No external API or credits used.
+            barrier.wait(timeout=8)
+            return SimpleNamespace(content=[SimpleNamespace(type="text",text=json.dumps(expected[original]))],
+                                   usage=SimpleNamespace(input_tokens=100,output_tokens=200))
+
+        with patch.object(main,"_ai_client",SimpleNamespace(messages=SimpleNamespace(create=complete))), \
+                patch.dict(os.environ,OCR_WORKERS="2"):
+            main.start_ocr_worker()
+            try:
+                end = monotonic()+12
+                while monotonic()<end:
+                    with main.SessionLocal() as s:
+                        current = [s.get(main.Invoice,row["id"]).status for row in rows]
+                    if all(status in ("pregled","ocr_napaka") for status in current):
+                        break
+                    sleep(.03)
+                self.assertEqual(current,["pregled","pregled"])
+            finally:
+                main.stop_ocr_worker()
+                for worker in main._queue_threads:
+                    worker.join(timeout=10)
+        self.assertFalse(any(worker.is_alive() for worker in main._queue_threads))
+        self.assertCountEqual([request[0] for request in requests],originals)
+        for original, model, tokens, prompt in requests:
+            self.assertEqual(model,main.MODEL)
+            self.assertEqual(tokens,6000)
+            self.assertIn(main.PROMPT,prompt)
+            self.assertIn(main.documents.CLASSIFICATION_PROMPT,prompt)
+        with main.SessionLocal() as s:
+            for row, original in zip(rows,originals):
+                i = s.get(main.Invoice,row["id"])
+                self.assertEqual(i.file,original)
+                self.assertEqual(i.data,main.normalize(deepcopy(expected[original])))
+                self.assertIn("Nizko zaupanje AI · preveri datum_zapadlosti",i.warnings)
+                self.assertIsNone(i.ocr_lease)
+                key = f"{i.id}-{i.created}-{i.ocr_job}"
+                attempt = s.query(main.billing.Attempt).filter_by(org=i.org_id,document=key).one()
+                self.assertEqual((attempt.state,attempt.inputs,attempt.outputs),("used",100,200))
+        self.assertEqual(self.c.get("/api/subscription",headers=self.a).json()["used"],before+2)
+
+    def test_z_queue_memory_budget(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from copy import deepcopy
+        originals = [b"%PDF-memory-first",b"%PDF-memory-second"]
+        files = [("files",(f"memory-{n}.pdf",original,"application/pdf")) for n,original in enumerate(originals)]
+        r = self.c.post("/api/invoices",headers=self.a,data={"client_id":self.cid,"defer_ocr":"true"},files=files)
+        self.assertEqual(r.status_code,200,r.text)
+        ids = [row["id"] for row in r.json()]
+        started,release = Event(),Event()
+
+        def extract(original,mime):
+            if original==originals[0]:
+                started.set()
+                if not release.wait(8):
+                    raise RuntimeError("test timed out")
+            return deepcopy(D)
+
+        # Simulate oversized files with a tiny budget to avoid huge test blobs.
+        with patch.object(main,"OCR_PARALLEL_BYTES",20),patch.object(main,"extract",side_effect=extract) as ai:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(main.process_queued_invoice)
+                try:
+                    self.assertTrue(started.wait(5))
+                    self.assertFalse(main.process_queued_invoice())
+                    with main.SessionLocal() as s:
+                        self.assertEqual(s.get(main.Invoice,ids[1]).status,"ocr_caka")
+                finally:
+                    release.set()
+                self.assertTrue(future.result(timeout=10))
+            self.assertTrue(main.process_queued_invoice())
+            self.assertEqual(ai.call_count,2)
+        with main.SessionLocal() as s:
+            self.assertEqual([s.get(main.Invoice,iid).status for iid in ids],["pregled","pregled"])
+        self.assertEqual(main._queue_active,{})
+
     def test_zz_portal_isolation(self):
         from copy import deepcopy
         r=self.c.post("/api/employees",headers=self.a,json={"email":"portal@example.test","password":"Strong-test-123","role":"stranka","clients":[self.cid],"shared_access":False})

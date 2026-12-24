@@ -1,8 +1,11 @@
 """Email transport tests; no real messages or live provider are used."""
 import os
+import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 import httpx
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import verification
 
 

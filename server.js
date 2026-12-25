@@ -5,13 +5,14 @@ const { timingSafeEqual, randomUUID } = require('node:crypto')
 const { Pool } = require('pg')
 const app = express()
 const { ADMIN_PASSWORD, DATABASE_URL, NODE_ENV } = process.env
-if (!ADMIN_PASSWORD || (!DATABASE_URL && NODE_ENV !== 'test')) throw Error('Missing configuration')
-const db = DATABASE_URL ? new Pool({connectionString:DATABASE_URL,max:5,connectionTimeoutMillis:8000}) : new (require('@electric-sql/pglite').PGlite)()
-db.on?.('error', () => console.error('Database connection error'))
+const preview=!DATABASE_URL && NODE_ENV!=='test'
+if (!preview && !ADMIN_PASSWORD) throw Error('Missing configuration')
+const db = preview ? null : DATABASE_URL ? new Pool({connectionString:DATABASE_URL,max:5,connectionTimeoutMillis:8000}) : new (require('@electric-sql/pglite').PGlite)()
+db?.on?.('error', () => console.error('Database connection error'))
 app.set('trust proxy',1)
 app.use(helmet({contentSecurityPolicy:{directives:{'upgrade-insecure-requests':null,'img-src':["'self'",'data:']}}}))
 app.use(express.static('public',{extensions:['html']}))
-app.get('/health', async (_,res) => {await db.query('SELECT 1');res.send('OK')})
+app.get('/health', async (_,res) => {if(db) await db.query('SELECT 1');res.send('OK')})
 app.use('/api',express.json({limit:'16kb'}), (req,res,next)=>{
   res.set('Cache-Control','no-store')
   if (req.method==='POST' && !req.is('application/json')) return res.sendStatus(415)
@@ -28,8 +29,10 @@ const seeds = [
  ['Rožnati tulipani','Rezano cvetje','Spomladanski tulipani v nežnih rožnatih odtenkih. Cena za en tulipan.'],
  ['Sončni pozdrav','Šopki','Sončnice v družbi drobnega belega cvetja in zelenja.']
 ]
-const products = async () => (await db.query('SELECT * FROM products ORDER BY id')).rows
+const products = async () => preview ? seeds.map(([name,category,description],id)=>({name,category,description,id,price:null,stock:null})) : (await db.query('SELECT * FROM products ORDER BY id')).rows
 app.get('/api/products',async (_,res)=>res.json(await products()))
+app.get('/api/availability',(_,res)=>res.json({ready:!preview}))
+app.use('/api',(_,res,next)=>preview ? res.sendStatus(503) : next())
 const clean = (x,n) => typeof x==='string' && x.length<=n ? x.trim() : ''
 const today = () => new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Ljubljana'})
 app.post('/api/orders',rateLimit({windowMs:15*60000,limit:10}), async(req,res)=>{
@@ -75,6 +78,7 @@ app.post('/api/admin/products/:id',async(req,res)=>{
 })
 app.use((err,req,res,next)=>{res.sendStatus(err.status===400?400:err.status===413?413:500)})
 async function start(){
+  if(preview) return app.listen(process.env.PORT||3000,'0.0.0.0')
   await db.query("CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, created timestamptz DEFAULT now(), details jsonb NOT NULL, state text DEFAULT 'Novo')")
   await db.query('CREATE TABLE IF NOT EXISTS products (id int PRIMARY KEY, name text, category text, description text, price int, stock int)')
   for(const [id,p] of seeds.entries()) await db.query('INSERT INTO products(id,name,category,description) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',[id,...p])

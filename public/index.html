@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="sl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cvetličarna Alta Design | Šopki in cvetje po naročilu</title>
+<meta name="description" content="Družinska cvetličarna Alta Design. Izberite šopek, rezano cvetje ali lončnico in nam zaupajte svoje želje za naročilo po meri.">
+<link rel="icon" href="/logo.webp"><link rel="stylesheet" href="/style.css">
+<link rel="preload" href="/hero.webp" as="image"><script defer src="/app.js"></script>
+</head>
+<body id="domov">
+<svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<symbol id="heart" viewBox="0 0 24 24"><path d="M12 21S2 14 2 7.9C2 2 9 .6 12 6c3-5.4 10-4 10 1.9C22 14 12 21 12 21Z"/></symbol>
+<symbol id="bag" viewBox="0 0 24 24"><path d="m4 7-1 14h18L20 7ZM8.5 9V6a3.5 3.5 0 1 1 7 0v3"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M2 12h19m-7-7 7 7-7 7"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14m0-14L5 19"/></symbol>
+</svg>
+<header><div class="wrap bar">
+<a class="brand" href="#domov" aria-label="Alta Design domov">
+<svg viewBox="0 0 162 47" aria-hidden="true">
+<g fill="currentColor"><path id="letter" d="M0 46 20 1h5l20 45h-6L20 5 2 46Zm6-14 .6-1.3h27V32Z"/><use href="#letter" x="117"/><path d="M52 1h6v43.6h25V46H52ZM83 1h36v1.4h-15V46h-6V2.4H83Z"/></g></svg>
+<span>design</span></a>
+<nav id="links"><a href="#domov" class="active">Domov</a><a href="#ponudba">Ponudba</a><a href="#narocilo">Po naročilu</a><a href="#o-nas">O nas</a></nav>
+<div class="tools">
+<button id="saved" aria-label="Priljubljeno"><svg class="icon"><use href="#heart"/></svg></button>
+<button id="basket" aria-label="Košarica"><svg class="icon"><use href="#bag"/></svg><span>Košarica</span><b id="count">0</b></button>
+<button id="menu" aria-label="Meni" aria-expanded="false" aria-controls="links"><svg class="icon" viewBox="0 0 24 24"><path d="M2 5h20M2 12h20M2 19h20"/></svg></button>
+</div></div></header>
+<main>
+<section class="hero">
+<img class="heroimg" src="/hero.webp" alt="Šopek rožnatih potonik, vrtnic in evkaliptusa">
+<div class="wrap stage">
+<div class="copy">
+<div class="label">Cvetličarna Alta Design</div>
+<h1>Cvetje za vsak<br><em>trenutek</em><svg class="sprig" viewBox="0 0 112 78" aria-hidden="true">
+<g fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M2 70Q66 50 91 17M28 61Q48 49 48 32M49 51Q61 47 76 48M61 43Q71 33 70 21M71 36Q82 30 92 31"/>
+<path d="M47 40Q34 26 49 10Q54 30 47 40L48 18M69 30Q58 19 72 3Q77 16 69 30L71 11M84 25Q86 11 109 9Q99 24 84 25L101 14M85 31Q100 23 111 33Q91 39 85 31L104 32M67 48Q80 41 98 52Q79 59 67 48L89 51M32 59Q48 52 67 67Q46 71 32 59L57 65M25 62Q12 50 25 32Q32 47 25 62L24 42"/></g></svg></h1>
+<p>Smo družinska cvetličarna s tradicijo. Z ljubeznijo do cvetja in posluhom za vaše želje ustvarjamo šopke za vsako priložnost.</p>
+<a class="btn" href="#ponudba">Oglej si ponudbo <svg class="icon"><use href="#arrow"/></svg></a>
+</div>
+<div class="slider"><button id="prev" aria-label="Prejšnja fotografija"><svg class="icon"><use href="#arrow"/></svg></button><span id="current" aria-live="polite">01</span><i></i>03<button id="next" aria-label="Naslednja fotografija"><svg class="icon"><use href="#arrow"/></svg></button></div>
+</div>
+</section>
+<section class="wrap shop" id="ponudba">
+<div class="sectionhead"><h2>Naša ponudba</h2><div class="filters" role="group" aria-label="Kategorije">
+<button aria-pressed="true">Vse</button><button>Šopki</button><button>Rezano cvetje</button><button>Lončnice</button>
+</div></div>
+<div id="products" class="grid"></div>
+<p class="notice" id="note">Prikazana je vzorčna ponudba. Razpoložljivost in ceno potrdimo ob povpraševanju.</p>
+<button id="more" class="outline">Pokaži več <svg class="icon"><use href="#plus"/></svg></button>
+</section>
+<section id="narocilo"><div class="wrap duo"><div><div class="label">Po naročilu</div><h2>Cvetje po <em>vaših željah</em></h2>
+<p>Imate v mislih nekaj posebnega? Opišite priložnost, barve in cvetje, ki vam je všeč. O ceni, razpoložljivosti in prevzemu se dogovorimo, preden naročilo potrdite.</p>
+<div id="selection"></div>
+</div>
+<form id="request" method="post" action="/api/orders">
+<label class="full">Kaj želite, da pripravimo?<textarea name="message" rows="4" maxlength="1600" placeholder="Na primer, za mamin rojstni dan bi želela nežno rožnat šopek s potonikami …" required></textarea></label>
+<label>Želeni datum<input type="date" name="date"></label><label>Okvirni proračun (€)<input type="number" min="1" max="99999" name="budget" placeholder="npr. 40"></label>
+<label>Vaše ime<input name="name" autocomplete="given-name" required maxlength="80"></label><label>E-pošta ali telefon<input name="contact" required maxlength="160" placeholder="Za naš odgovor"></label>
+<small class="full" id="privacy">Podatke uporabimo za odgovor na povpraševanje. Po 30 dneh jih izbrišemo.</small>
+<button class="btn full">Pošlji povpraševanje <svg class="icon"><use href="#arrow"/></svg></button>
+<div class="full" role="status" id="status"></div>
+</form></div></section>
+<section id="o-nas" class="wrap duo"><img src="/logo.webp" loading="lazy" alt="Alta design – Dve varuhinji, ena pot, eno z naravo"><div><div class="label">O nas</div><h2>Družinska cvetličarna <em>Alta Design</em></h2>
+<p>Pri nas se vsak šopek začne s pogovorom. Včasih nam poveste, katere rože ima nekdo najraje, drugič le, komu želite polepšati dan. Potem skupaj izberemo cvetje, ki bo povedalo prav to, kar imate v mislih.</p>
+<p>Smo družinsko podjetje s tradicijo. Največ nam pomeni, da od nas odidete zadovoljni in se ob naslednji priložnosti radi vrnete.</p>
+<a class="outline" href="#narocilo">Zaupajte nam svoje želje <svg class="icon"><use href="#arrow"/></svg></a></div></section>
+</main>
+<footer><div class="wrap">© Alta Design <a href="#domov">Na vrh ↑</a></div></footer>
+<dialog id="panel" aria-labelledby="title"><button id="dismiss" aria-label="Zapri"><svg class="icon"><use href="#close"/></svg></button><h2 id="title"></h2><div id="body"></div></dialog>
+<div id="toast" role="status"></div>
+</body></html>

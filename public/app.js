@@ -2,6 +2,8 @@ const $=s=>document.querySelector(s)
 const icon=id=>'<svg class="icon" aria-hidden="true"><use href="#'+id+'"/></svg>'
 const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const read=(key,fallback)=>{try{return JSON.parse(localStorage.getItem('alta-'+key))??fallback}catch{return fallback}}
+let testRoom=''
+const testKey=new URLSearchParams(location.hash.slice(1)).get('test')
 const cart=read('cart',{}), saved=new Set(read('saved',[]))
 let products=[], filter='Vse', expanded=false, slide=0, timer
 const panel=$('#panel'), form=$('#request')
@@ -70,6 +72,15 @@ function showSaved(){
 }
 $('#basket').onclick=showBasket
 $('#saved').onclick=showSaved
+const hasWood=()=>items().some(p=>p.category==='Leseni izdelki')
+function woodFields(){
+  const custom=form.elements.customWood.checked, wood=hasWood()
+  $('.woodcheck').hidden=wood
+  $('#woodFields').hidden=!(wood||custom)
+  form.elements.woodNote.required=custom&&!wood
+  form.elements.message.required=!items().length&&!custom
+}
+form.elements.customWood.onchange=woodFields
 function update(){
   try{localStorage.setItem('alta-cart',JSON.stringify(cart));localStorage.setItem('alta-saved',JSON.stringify([...saved]))}catch{}
   $('#count').textContent=items().reduce((s,p)=>s+cart[p.id],0)
@@ -79,7 +90,7 @@ function update(){
     b.setAttribute('aria-pressed',saved.has(+b.dataset.save))
   })
   $('#selection').innerHTML=items().length?'<strong>Vaša izbira</strong>'+rows(items()):''
-  form.elements.message.required=!items().length
+  woodFields()
   if(panel.open && panel.dataset.mode==='basket')showBasket()
   if(panel.open && panel.dataset.mode==='saved')showSaved()
 }
@@ -120,13 +131,20 @@ form.onsubmit=async e=>{
   e.preventDefault()
   const status=$('#status'), btn=form.querySelector('button')
   const data=Object.fromEntries(new FormData(form))
+  data.customWood=form.elements.customWood.checked&&!hasWood()
+  if(!data.customWood&&!hasWood())delete data.woodNote
+  if(testRoom){
+    data.name='Preizkus'
+    data.contact='demo@example.com'
+    if(!data.customWood&&!hasWood()){status.textContent='Za preizkus izberite lesen izdelek.';return}
+  }
   data.items=items().map(p=>({id:p.id,qty:cart[p.id]}))
   status.textContent='Pošiljanje …'
   btn.disabled=true
   try{
-    const r=await fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+    const r=await fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json',...(testRoom?{'X-Demo':testRoom}:{})},body:JSON.stringify(data)})
     if(!r.ok){
-      status.textContent=({400:'Preverite ime, kontakt, datum in opis želja.',409:'Zaloga se je spremenila. Osvežite stran in preverite količine.',429:'Preveč poskusov. Poskusite znova čez 15 minut.'})[r.status]||'Pošiljanje ni uspelo. Poskusite pozneje.'
+      status.textContent=({400:'Preverite ime, kontakt, datum in opis želja.',409:'Zaloga se je spremenila. Osvežite stran in preverite količine.',503:'Preizkus je potekel. Odprite povezavo iz delavnice.',429:'Preveč poskusov. Poskusite znova čez 15 minut.'})[r.status]||'Pošiljanje ni uspelo. Poskusite pozneje.'
       return
     }
     const {id}=await r.json()
@@ -134,6 +152,10 @@ form.onsubmit=async e=>{
     for(const key of Object.keys(cart))delete cart[key]
     update()
     status.textContent=''
+    if(testRoom){
+      openPanel('success','Preizkus je uspel','<p>Poskusno naročilo #'+esc(id)+' je na seznamu za laser. Pravo naročilo ni bilo oddano.</p><a class="btn" href="/laser#test='+encodeURIComponent(testRoom)+'">Odpri delavnico</a>')
+      return
+    }
     openPanel('success','Hvala za povpraševanje!','<p>Prejeli smo vaše želje. Oglasili se vam bomo za dogovor o podrobnostih. Naročilo še ni potrjeno.</p><strong>Številka povpraševanja: '+esc(id)+'</strong><a class="btn" data-go href="#domov">Na začetno stran</a>')
   }catch{status.textContent='Prejema ni bilo mogoče preveriti. Preverite povezavo.'}
   finally{btn.disabled=false}
@@ -143,6 +165,19 @@ async function checkAvailability(){
   try{
     const {ready}=await (await fetch('/api/availability')).json()
     if(ready)return
+    if(testKey&&/^[a-f0-9-]{36}$/.test(testKey)){
+      testRoom=testKey
+      const banner=document.createElement('div')
+      banner.className='demoBanner'
+      banner.textContent='Preizkus delavnice · Samo za izmišljene podatke. Naročilo ne bo oddano.'
+      document.body.prepend(banner)
+      for(const field of ['name','contact'])form.elements[field].parentElement.remove()
+      $('#privacy').textContent='Testno naročilo bo vidno v preizkusu delavnice. Ne vnašajte osebnih podatkov.'
+      form.querySelector('button').textContent='Preizkusi oddajo'
+      document.querySelector('.filters button:last-child').click()
+      location.hash='ponudba'
+      return
+    }
   }catch{}
   $('#privacy').textContent='Pošiljanje povpraševanj trenutno ni na voljo. Izbor lahko skupaj z opisom shranite na svoji napravi.'
   const submit=form.querySelector('button')
@@ -150,8 +185,8 @@ async function checkAvailability(){
   for(const field of ['name','contact'])form.elements[field].parentElement.remove()
   form.onsubmit=e=>{
     e.preventDefault()
-    const {message,date,budget}=Object.fromEntries(new FormData(form))
-    const lines=['Alta Design – osnutek povpraševanja',...items().map(p=>cart[p.id]+' × '+p.name),message,date,budget?budget+' €':'']
+    const {message,woodNote,date,budget}=Object.fromEntries(new FormData(form))
+    const lines=['Alta Design – osnutek povpraševanja',...items().map(p=>cart[p.id]+' × '+p.name),message,woodNote,date,budget?budget+' €':'']
     const link=document.createElement('a')
     link.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/plain;charset=utf-8'}))
     link.download='Alta-Design.txt'

@@ -157,3 +157,8 @@ h2{font-size:40px}h3{font-size:23px;margin-top:12px}
 .message{white-space:pre-wrap}
 .actions,#controls{display:flex;flex-wrap:wrap;gap:8px}
 .actions button{font-size:14px;min-height:40px;padding:0 15px}
+.woodcheck{display:flex;align-items:center;gap:12px}
+.woodcheck input{width:20px;height:20px;margin:0;accent-color:var(--green)}
+.demoBanner{background:var(--ink);color:white;padding:10px 5%;font-size:14px;text-align:center}
+@media(min-width:761px) and (max-width:1070px){.sectionhead{align-items:flex-start;flex-direction:column;gap:20px}}
+@media(max-width:500px){footer .wrap{gap:12px;flex-wrap:wrap;font-size:13px}}

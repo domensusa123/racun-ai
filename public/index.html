@@ -43,21 +43,23 @@
 </section>
 <section class="wrap shop" id="ponudba">
 <div class="sectionhead"><h2>Naša ponudba</h2><div class="filters" role="group" aria-label="Kategorije">
-<button aria-pressed="true">Vse</button><button>Šopki</button><button>Rezano cvetje</button><button>Lončnice</button>
+<button aria-pressed="true">Vse</button><button>Šopki</button><button>Rezano cvetje</button><button>Lončnice</button><button>Leseni izdelki</button>
 </div></div>
 <div id="products" class="grid"></div>
 <p class="notice" id="note">Prikazana je vzorčna ponudba. Razpoložljivost in ceno potrdimo ob povpraševanju.</p>
 <button id="more" class="outline">Pokaži več <svg class="icon"><use href="#plus"/></svg></button>
 </section>
-<section id="narocilo"><div class="wrap duo"><div><div class="label">Po naročilu</div><h2>Cvetje po <em>vaših željah</em></h2>
-<p>Imate v mislih nekaj posebnega? Opišite priložnost, barve in cvetje, ki vam je všeč. O ceni, razpoložljivosti in prevzemu se dogovorimo, preden naročilo potrdite.</p>
+<section id="narocilo"><div class="wrap duo"><div><div class="label">Po naročilu</div><h2>Cvetje in les <em>po meri</em></h2>
+<p>Imate v mislih nekaj posebnega? Opišite priložnost, barve in cvetje ali leseni izdelek, ki vam je všeč. O ceni, razpoložljivosti in prevzemu se dogovorimo, preden naročilo potrdite.</p>
 <div id="selection"></div>
 </div>
 <form id="request" method="post" action="/api/orders">
 <label class="full">Kaj želite, da pripravimo?<textarea name="message" rows="4" maxlength="1600" placeholder="Na primer, za mamin rojstni dan bi želela nežno rožnat šopek s potonikami …" required></textarea></label>
+<label class="full woodcheck"><input type="checkbox" name="customWood"> Želim lesen izdelek po meri</label>
+<label id="woodFields" class="full" hidden>Navodila za delavnico<textarea name="woodNote" maxlength="1200" placeholder="Kaj naj izrežemo? Napišite količino, mere in točen napis za gravuro."></textarea><small>Brez kontaktnih podatkov. Ta navodila prejme delavnica.</small></label>
 <label>Želeni datum<input type="date" name="date"></label><label>Okvirni proračun (€)<input type="number" min="1" max="99999" name="budget" placeholder="npr. 40"></label>
 <label>Vaše ime<input name="name" autocomplete="given-name" required maxlength="80"></label><label>E-pošta ali telefon<input name="contact" required maxlength="160" placeholder="Za naš odgovor"></label>
-<small class="full" id="privacy">Podatke uporabimo za odgovor na povpraševanje. Po 30 dneh jih izbrišemo.</small>
+<small class="full" id="privacy">Kontaktne podatke izbrišemo po 30 dneh. Navodila za lesene izdelke hranimo do 30 dni po zaključku izdelave.</small>
 <button class="btn full">Pošlji povpraševanje <svg class="icon"><use href="#arrow"/></svg></button>
 <div class="full" role="status" id="status"></div>
 </form></div></section>
@@ -66,7 +68,7 @@
 <p>Smo družinsko podjetje s tradicijo. Največ nam pomeni, da od nas odidete zadovoljni in se ob naslednji priložnosti radi vrnete.</p>
 <a class="outline" href="#narocilo">Zaupajte nam svoje želje <svg class="icon"><use href="#arrow"/></svg></a></div></section>
 </main>
-<footer><div class="wrap">© Alta Design <a href="#domov">Na vrh ↑</a></div></footer>
+<footer><div class="wrap">© Alta Design <a href="/laser">Za zaposlene</a><a href="#domov">Na vrh ↑</a></div></footer>
 <dialog id="panel" aria-labelledby="title"><button id="dismiss" aria-label="Zapri"><svg class="icon"><use href="#close"/></svg></button><h2 id="title"></h2><div id="body"></div></dialog>
 <div id="toast" role="status"></div>
 </body></html>

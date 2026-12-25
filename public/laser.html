@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="sl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#254633">
+<title>Alta Design · Naročila za laser</title>
+<link rel="icon" href="/logo.webp"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/laser.css">
+<script defer src="/laser.js"></script>
+</head>
+<body>
+<header><div class="shell linehead">
+<a href="/" class="wordmark">ALTA <em>design</em></a><span>Delavnica</span>
+<div class="right"><span id="connection" role="status"></span><button id="leave" hidden>Odjava</button></div>
+</div></header>
+<main class="shell">
+<section id="gate" hidden>
+<img src="/p9.webp" alt="">
+<div><div class="label">Alta Design</div><h2>Naročila za laser</h2>
+<p>Za pregled in oddajo naročil vnesite geslo svoje poslovalnice ali delavnice.</p>
+<form id="signin" method="post">
+<label class="full">Geslo<input type="password" name="password" required autocomplete="current-password"></label>
+<button class="btn full">Prijava →</button></form></div>
+</section>
+<p id="error" role="alert"></p>
+<section id="workspace" hidden>
+<div id="trial" hidden>
+<div><strong>Preizkus</strong> · Uporabite izmišljene podatke. Naročila se izbrišejo najpozneje po dveh urah ali ob ponovnem zagonu.</div>
+<div class="trialtools"><select id="role" aria-label="Preizkus vloge"><option value="laser">Laser</option><option value="shop1">Alta Design</option><option value="shop2">Lepa Roža</option></select>
+<button id="share">Poveži telefon</button><a id="store" target="_blank" rel="noopener">Preizkusi spletno naročilo →</a></div>
+</div>
+<div class="headline"><div><div class="label" id="location"></div><h1>Naročila za laser</h1></div>
+<button class="btn" id="new"><span>＋</span> Nova naročilnica</button></div>
+<div class="toolbar">
+<label class="search"><svg viewBox="0 0 24 24" class="icon"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="query" type="search" placeholder="Poišči izdelek, napis ali številko …" aria-label="Poišči naročilo"></label>
+<select id="source" aria-label="Vir naročila"><option value="">Vsi viri</option><option value="shop1">Alta Design</option><option value="shop2">Lepa Roža</option><option value="web">Spletna stran</option></select>
+<button class="chip" id="urgent" aria-pressed="false">Samo nujna</button><button class="chip" id="refresh" aria-label="Osveži">↻ Osveži</button>
+</div>
+<div id="tabs"></div>
+<div id="board"></div>
+<p class="fine">Nujna naročila so na vrhu, ostala po roku izdelave. <span id="retention">Zaključena naročila ostanejo na seznamu 30 dni.</span></p>
+</section>
+</main>
+<dialog id="create">
+<button class="x" aria-label="Zapri">×</button><h2>Nova naročilnica</h2>
+<form id="ticket" method="post">
+<label id="branch">Cvetličarna<select name="source"><option value="shop1">Alta Design</option><option value="shop2">Lepa Roža</option></select></label>
+<label>Vaše ime<input name="author" required maxlength="55" placeholder="Kdo naroča?"></label>
+<label class="full">Izdelek<input name="name" required maxlength="100" placeholder="Npr. srček z gravuro"></label>
+<label>Količina<input name="qty" type="number" value="1" min="1" max="9999" required></label>
+<label>Rok izdelave<input type="date" name="date" required></label>
+<label class="full">Mere in material<input name="size" maxlength="100" placeholder="Npr. 8 × 6 cm, brezova plošča 3 mm"></label>
+<label class="full">Napis in navodila za izdelavo<textarea name="note" rows="3" maxlength="1200" placeholder="Vpišite točen napis, pisavo ali posebne želje."></textarea></label>
+<label class="full check"><input name="urgent" type="checkbox"> Nujno naročilo</label>
+<div class="bad full" role="alert"></div>
+<button class="btn full">Pošlji v delavnico →</button>
+</form>
+</dialog>
+<dialog id="invite"><button class="x" aria-label="Zapri">×</button><h2>Poveži napravi</h2>
+<p>Izberi napravo in s telefonom skeniraj kodo QR ali pošlji povezavo. V preizkusu lahko vsi zamenjajo vlogo.</p>
+<select aria-label="Vloga za povezavo" id="inviteRole"><option value="shop1">Alta Design</option><option value="shop2">Lepa Roža</option><option value="laser">Laser</option></select>
+<img id="qr" hidden alt="Koda QR za povezavo v preizkus">
+<input readonly aria-label="Povezava do preizkusa"><button class="btn" id="copy">Kopiraj povezavo</button>
+</dialog>
+<div id="toast" role="status"></div>
+</body></html>

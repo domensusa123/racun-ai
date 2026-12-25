@@ -16,11 +16,12 @@ async function call(path,body){
   if(!r.ok)throw Error(({401:'Napačno geslo.',429:'Poskusite znova čez 15 minut.',503:'Baza še ni povezana.'})[r.status]||'Napaka pri dostopu do nabiralnika.')
   if(r.status!==204)return r.json()
 }
-function order({details:d,id,created,state}){
+function order({details:d,id,created,state,laser,laser_state}){
   return `<article><div class="label">${new Date(created).toLocaleString('sl-SI',{timeZone:'Europe/Ljubljana'})} · ${id.slice(0,8)}</div>
   <h3>${esc(d.name)}</h3><strong>${esc(d.contact)}</strong>
   <p>Datum: ${esc(d.date||'po dogovoru')} · Proračun: ${d.budget?esc(d.budget)+' €':'po dogovoru'}</p>
   ${d.lines.map(l=>'<div>'+l.qty+' × '+esc(l.name)+(l.price==null?'':' po '+(l.price/100).toFixed(2)+' €')+'</div>').join('')}
+  ${laser?'<p><b>Laser · '+esc(laser_state)+'</b><br>'+esc(laser.note)+'</p>':''}
   <p class="message">${esc(d.message)}</p>
   <div class="actions" data-id="${id}">${['Novo','V obdelavi','Zaključeno','Izbriši'].map(s=>'<button class="'+(state===s?'btn':'outline')+'" '+(state===s?'disabled':'')+'>'+s+'</button>').join('')}</div>
   </article>`
@@ -53,6 +54,15 @@ $('#login').onsubmit=e=>{
 }
 $('#orders').onclick=()=>load('orders')
 $('#catalog').onclick=()=>load('catalog')
+$('#passwords').onclick=async()=>{
+  mode='passwords'
+  try{
+    const keys=await call('laser-access')
+    if(!token||mode!=='passwords')return
+    $('#msg').textContent='Vsaki poslovalnici posredujte samo njeno geslo za stran /laser. Ob spremembi glavnega gesla se spremenijo vsi dostopi.'
+    $('#list').innerHTML=['laser','shop1','shop2'].map((role,i)=>'<article><b>'+['Delavnica','Alta Design','Lepa Roža'][i]+'</b><input readonly value="'+esc(keys[role])+'"></article>').join('')
+  }catch(e){logout();$('#msg').textContent=e.message}
+}
 $('#logout').onclick=logout
 window.addEventListener('pagehide',logout)
 $('#list').onclick=async e=>{

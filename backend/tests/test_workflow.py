@@ -127,32 +127,37 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.c.get(path+'/document',headers=other).status_code,404)
         self.assertNotIn(iid,[i['id'] for i in self.c.get('/api/workspace',headers=other).json()['invoices']])
 
-    def test_accountant_can_delete_only_own_uploads(self):
+    def test_accountant_can_delete_accessible_colleague_uploads(self):
         accountant=self.headers['accountant']; other=self.headers['other']; reader=self.headers['reader']
         with patch.object(main,'extract',return_value=D.copy()):
             mine=self.c.post('/api/invoices',headers=accountant,files={'files':('delete-mine.pdf',b'%PDF-delete-mine','application/pdf')},data={'client_id':self.cid})
             theirs=self.c.post('/api/invoices',headers=self.a,files={'files':('delete-theirs.pdf',b'%PDF-delete-theirs','application/pdf')},data={'client_id':self.cid})
-        self.assertEqual(mine.status_code,200,mine.text)
-        self.assertEqual(theirs.status_code,200,theirs.text)
-        mine=mine.json()[0]; theirs=theirs.json()[0]
+            hidden=self.c.post('/api/invoices',headers=self.a,files={'files':('delete-hidden.pdf',b'%PDF-delete-hidden','application/pdf')})
+        for result in (mine,theirs,hidden):
+            self.assertEqual(result.status_code,200,result.text)
+        mine=mine.json()[0]; theirs=theirs.json()[0]; hidden=hidden.json()[0]
         payload=lambda d: {k:d[k] for k in ('id','revision','created')}
         route='/api/invoices/permanent-delete'
         ownpath=f"/api/invoices/{mine['id']}/document"
         theirpath=f"/api/invoices/{theirs['id']}/document"
+        hiddenpath=f"/api/invoices/{hidden['id']}/document"
         self.assertEqual(self.c.get(theirpath,headers=accountant).status_code,200)
+        self.assertEqual(self.c.get(hiddenpath,headers=accountant).status_code,404)
         self.assertEqual(self.c.post(route,headers=reader,json=[payload(mine)]).status_code,403)
         self.assertEqual(self.c.post(route,headers=other,json=[payload(mine)]).status_code,404)
-        self.assertEqual(self.c.post(route,headers=accountant,json=[payload(theirs)]).status_code,404)
-        self.assertEqual(self.c.post(route,headers=accountant,json=[payload(mine),payload(theirs)]).status_code,404)
+        self.assertEqual(self.c.post(route,headers=accountant,json=[payload(hidden)]).status_code,404)
+        self.assertEqual(self.c.post(route,headers=accountant,json=[payload(mine),payload(theirs),payload(hidden)]).status_code,404)
         self.assertEqual(self.c.get(ownpath,headers=accountant).content,b'%PDF-delete-mine')
+        self.assertEqual(self.c.get(theirpath,headers=accountant).content,b'%PDF-delete-theirs')
         self.assertEqual(self.c.post(route,headers=accountant,json=[{**payload(mine),'revision':mine['revision']+1}]).status_code,409)
-        result=self.c.post(route,headers=accountant,json=[payload(mine)])
+        result=self.c.post(route,headers=accountant,json=[payload(mine),payload(theirs)])
         self.assertEqual(result.status_code,200,result.text)
-        self.assertEqual(result.json(),{'deleted':1})
+        self.assertEqual(result.json(),{'deleted':2})
         self.assertEqual(self.c.get(ownpath,headers=self.a).status_code,404)
-        self.assertEqual(self.c.get(theirpath,headers=self.a).content,b'%PDF-delete-theirs')
-        self.assertEqual(self.c.post(route,headers=self.a,json=[payload(theirs)]).status_code,200)
         self.assertEqual(self.c.get(theirpath,headers=self.a).status_code,404)
+        self.assertEqual(self.c.get(hiddenpath,headers=self.a).content,b'%PDF-delete-hidden')
+        self.assertEqual(self.c.post(route,headers=self.a,json=[payload(hidden)]).status_code,200)
+        self.assertEqual(self.c.get(hiddenpath,headers=self.a).status_code,404)
 
     def test_validation(self):
         self.assertTrue(iban_ok('GB82 WEST 1234 5698 7654 32'))

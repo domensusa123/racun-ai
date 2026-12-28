@@ -1435,11 +1435,8 @@ def delete_documents(documents: list[DeleteDocument], u=Depends(me), s=Depends(d
         # Acquire the SQLite writer lock before checking revisions and transfers.
         s.execute(text("UPDATE invoices SET revision = revision WHERE 0"))
     ids = list(selected)
-    deletable = visible(s, u).filter(Invoice.id.in_(ids))
-    if u.role != "admin":
-        # Shared visibility does not grant permanent deletion of another user’s uploads.
-        deletable = deletable.filter(Invoice.user_id == u.id)
-    rows = deletable.with_entities(
+    # Accountants can delete documents within their existing company/tenant visibility.
+    rows = visible(s, u).filter(Invoice.id.in_(ids)).with_entities(
         Invoice.id, Invoice.revision, Invoice.created, Invoice.status
     ).all()
     if len(rows) != len(ids):

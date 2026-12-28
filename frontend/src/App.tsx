@@ -606,7 +606,7 @@ export default function App() {
   if(order==="old")filtered.reverse();
   const lastPage=Math.max(0,Math.ceil(filtered.length/30)-1), currentPage=Math.min(page,lastPage);
   const selectedDocuments = filtered.filter(invoice => checked.has(invoice.id));
-  const mayDeleteDocument = (invoice: Inv) => admin || (canDelete && invoice.user_id === profile?.id && !invoice.minimax_id);
+  const mayDeleteDocument = (invoice: Inv) => admin || (canDelete && !invoice.minimax_id);
   const canDeleteSelection = selectedDocuments.length > 0 && selectedDocuments.every(mayDeleteDocument);
   const allVisibleChecked = filtered.length > 0 && selectedDocuments.length === filtered.length;
   const toggleVisibleDocuments = () => {
@@ -905,7 +905,7 @@ export default function App() {
                   <Ico n="trash" c="w-4 h-4" /> Trajno izbriši izbrane
                 </button>}
               </div>
-              {canDelete && !admin && selectedDocuments.length > 0 && !canDeleteSelection && <p className="text-xs text-slate-500">Izbrišeš lahko samo svoje dokumente, ki še niso preneseni v Minimax.</p>}
+              {canDelete && !admin && selectedDocuments.length > 0 && !canDeleteSelection && <p className="text-xs text-slate-500">Izbrišeš lahko dokumente, do katerih imaš dostop in še niso preneseni v Minimax.</p>}
               {exportNotice(null)}
               {canEdit && selectedDocuments.length > 0 && (
                 <div className="space-y-2">

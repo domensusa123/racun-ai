@@ -378,6 +378,8 @@ def me(request:Request,u=Depends(authenticated_user)):
             ("GET","/api/workspace"),("GET","/api/clients"),
             ("GET","/api/invoices"),("POST","/api/invoices"),("POST","/api/invoices/archive"),("POST","/api/invoices/document-kind"),
         }
+        if u.role=="racunovodja":
+            allowed.add(("POST","/api/invoices/permanent-delete"))
         if u.role=="racunovodja" and shared(u):
             allowed.update({("POST","/api/invoices/export-batch"),("GET","/api/invoices-csv"),("GET","/api/invoices-xlsx")})
         if can_minimax(u):
@@ -1433,7 +1435,11 @@ def delete_documents(documents: list[DeleteDocument], u=Depends(me), s=Depends(d
         # Acquire the SQLite writer lock before checking revisions and transfers.
         s.execute(text("UPDATE invoices SET revision = revision WHERE 0"))
     ids = list(selected)
-    rows = visible(s, u).filter(Invoice.id.in_(ids)).with_entities(
+    deletable = visible(s, u).filter(Invoice.id.in_(ids))
+    if u.role != "admin":
+        # Shared visibility does not grant permanent deletion of another user’s uploads.
+        deletable = deletable.filter(Invoice.user_id == u.id)
+    rows = deletable.with_entities(
         Invoice.id, Invoice.revision, Invoice.created, Invoice.status
     ).all()
     if len(rows) != len(ids):
@@ -1445,6 +1451,8 @@ def delete_documents(documents: list[DeleteDocument], u=Depends(me), s=Depends(d
     transfers = s.query(Push).filter(Push.invoice_id.in_(ids))
     if transfers.filter(Push.status.in_(["pending", "unknown"])).first():
         raise HTTPException(409, "Najprej razreši odprti prenos v Minimax.")
+    if u.role != "admin" and transfers.filter(Push.status == "ok").first():
+        raise HTTPException(409, "Dokument je že prenesen v Minimax. Za izbris se obrni na administratorja.")
     s.query(ApiLog).filter(ApiLog.push_id.in_(transfers.with_entities(Push.id))).delete(synchronize_session=False)
     transfers.delete(synchronize_session=False)
     s.query(DocHash).filter(DocHash.invoice_id.in_(ids)).delete(synchronize_session=False)

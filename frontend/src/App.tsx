@@ -209,6 +209,7 @@ export default function App() {
   const admin = profile?.role === "admin";
   const scanner = profile?.role === "zaposleni" || (profile?.role === "racunovodja" && !profile.shared_access);
   const canApprove = admin;
+  const canDelete = admin || profile?.role === "racunovodja";
   const canConfirm = !!profile?.can_confirm;
   const canMinimax = !!profile?.minimax_access;
   const [mappingClient,setMappingClient]=useState("");
@@ -605,6 +606,8 @@ export default function App() {
   if(order==="old")filtered.reverse();
   const lastPage=Math.max(0,Math.ceil(filtered.length/30)-1), currentPage=Math.min(page,lastPage);
   const selectedDocuments = filtered.filter(invoice => checked.has(invoice.id));
+  const mayDeleteDocument = (invoice: Inv) => admin || (canDelete && invoice.user_id === profile?.id && !invoice.minimax_id);
+  const canDeleteSelection = selectedDocuments.length > 0 && selectedDocuments.every(mayDeleteDocument);
   const allVisibleChecked = filtered.length > 0 && selectedDocuments.length === filtered.length;
   const toggleVisibleDocuments = () => {
     setChecked(previous => {
@@ -641,13 +644,13 @@ export default function App() {
     }
   };
 
-  const deleteSelected = async () => {
-    if (!canApprove || busy || downloading || batchActive || !selectedDocuments.length) return;
-    if (!window.confirm(`Trajno izbrišem izbrane dokumente (število: ${selectedDocuments.length})? Izvirniki in prebrani podatki bodo odstranjeni iz Račun AI. Izbrisa ni mogoče razveljaviti.`)) return;
+  const deleteDocuments = async (rows: Inv[]) => {
+    if (!canDelete || busy || downloading || batchActive || !rows.length || !rows.every(mayDeleteDocument)) return;
+    if (!window.confirm(`Trajno izbrišem izbrane dokumente (število: ${rows.length})? Izvirniki in prebrani podatki bodo odstranjeni iz Račun AI. Izbrisa ni mogoče razveljaviti.`)) return;
     setBusy(true);
     setMsg("");
     try {
-      const documents = selectedDocuments.map(({ id, revision, created }) => ({ id, revision, created }));
+      const documents = rows.map(({ id, revision, created }) => ({ id, revision, created }));
       await jpost("/invoices/permanent-delete", documents);
       if (localStorage.getItem("tok") !== tok) return;
       const removed = new Set(documents.map(doc => doc.id));
@@ -657,7 +660,7 @@ export default function App() {
       setBatch(rows => rows.filter(row => !row.saved || !removed.has(row.saved.id)));
       setSel(current => current && removed.has(current.id) ? null : current);
       if (sel && removed.has(sel.id)) { setPrev(null); setDirty(false); }
-      setMsg(`Trajno izbrisani dokumenti: ${removed.size}.`);
+      setMsg(`✔ Trajno izbrisani dokumenti: ${removed.size}.`);
     } catch (error) {
       if (localStorage.getItem("tok") === tok) setMsg(error instanceof Error ? error.message : "Izbris ni uspel.");
     } finally {
@@ -898,10 +901,11 @@ export default function App() {
                 {!scanner&&<button type="button" className={btnP} disabled={busy || downloading || !selectedDocuments.length} onClick={downloadSelected}>
                 <Ico n="download" c="w-4 h-4" />{downloading ? "Pripravljam ZIP …" : `Prenesi izbrane dokumente (${selectedDocuments.length})`}
                 </button>}
-                {canApprove && <button type="button" className={`${btnS} text-red-700 dark:text-red-400`} disabled={busy || downloading || batchActive || !selectedDocuments.length} onClick={deleteSelected}>
-                  Trajno izbriši izbrane
+                {canDelete && <button type="button" className={`${btnS} text-red-700 dark:text-red-400`} disabled={busy || downloading || batchActive || !canDeleteSelection} onClick={()=>deleteDocuments(selectedDocuments)}>
+                  <Ico n="trash" c="w-4 h-4" /> Trajno izbriši izbrane
                 </button>}
               </div>
+              {canDelete && !admin && selectedDocuments.length > 0 && !canDeleteSelection && <p className="text-xs text-slate-500">Izbrišeš lahko samo svoje dokumente, ki še niso preneseni v Minimax.</p>}
               {exportNotice(null)}
               {canEdit && selectedDocuments.length > 0 && (
                 <div className="space-y-2">
@@ -1013,6 +1017,7 @@ export default function App() {
                   {!locked&&<button className={btnS} disabled={busy} onClick={()=>{if(window.confirm("Ponovni OCR prepiše trenutne podatke. Nadaljujem?"))invoiceAction("retry");}}>Ponovni OCR</button>}
                   {documentKind==="racun"&&!locked&&canConfirm&&<button className={btnS} onClick={()=>{if(window.confirm("Potrjujem pregled originala, podatkov in opozoril."))save(true).catch(e=>setMsg(e.message));}}>Potrdi račun</button>}
                   {!scanner&&<button className={btnS} disabled={dirty || busy || downloading} onClick={exportZip}><Ico n="download" c="w-4 h-4" />{downloading?"Pripravljam prenos …":documentKind==="dokument"?"Prenesi PDF":"Izvozi PDF in XML"}</button>}
+                  {!admin&&canDelete&&mayDeleteDocument(sel)&&<button type="button" className={`${btnS} text-red-700 dark:text-red-400`} disabled={busy||downloading||batchActive||stale} onClick={()=>deleteDocuments([sel])}><Ico n="trash" c="w-4 h-4" />Trajno izbriši</button>}
                   {canApprove&&sel.status==="arhiviran"?<button className={btnS} onClick={()=>invoiceAction("restore")}>Obnovi</button>:canApprove&&<button className="ml-auto inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10" onClick={()=>remove().catch(e=>setMsg(e.message))}><Ico n="trash" c="w-4 h-4" />Arhiviraj</button>}
                 </div>
 

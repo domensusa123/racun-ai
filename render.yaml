@@ -15,4 +15,5 @@ services:
         fromDatabase: { name: racun-db, property: connectionString }
 databases:
   - name: racun-db
-    plan: free
+    plan: 0.1c-256mb
+    diskSizeGB: 1
